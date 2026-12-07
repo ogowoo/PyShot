@@ -54,6 +54,8 @@ class P(m.PyShotApp):
         self.app = app
         self.editors = []
         self.hotkey_text = "Ctrl+Alt+X"
+        self.full_hotkey_text = "Ctrl+Alt+F"
+        self.win_hotkey_text = ""
 
 
 def pix(w, h, color):

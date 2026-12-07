@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """编辑器窗口：左侧工具栏 + 顶部属性栏 + 可缩放画布。"""
 import math
+import uuid
 from pathlib import Path
 
-from PySide6.QtCore import (QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer,
-                            Signal)
-from PySide6.QtGui import (QAction, QColor, QGuiApplication, QIcon, QKeySequence,
+from PySide6.QtCore import (QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt,
+                            QTimer, Signal)
+from PySide6.QtGui import (QAction, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage,
+                           QImageReader, QKeySequence,
                            QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
                            QTransform)
-from PySide6.QtWidgets import (QDialogButtonBox, QFontDialog, QGridLayout, QMenu, QStackedWidget, QApplication, QColorDialog, QDialog, QFileDialog,
-                               QFrame, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QDialogButtonBox, QFontComboBox, QFontDialog, QGridLayout, QMenu, QStackedWidget, QApplication, QColorDialog, QDialog, QFileDialog,
+                               QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QPlainTextEdit,
                                QMainWindow, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QTabBar,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget,
@@ -18,9 +20,13 @@ from PySide6.QtWidgets import (QDialogButtonBox, QFontDialog, QGridLayout, QMenu
 from shapes import (ArrowShape, EllipseShape, HighlightShape, LineShape,
                     MosaicShape, PenShape, RectShape, Shape, StepShape,
                     TextShape, WatermarkShape, clone_shapes)
-from style import ACCENT, SpinBox, make_icon, make_tool_icon
+from style import (ACCENT, THEMES, SpinBox, apply_theme, current_theme,
+                   current_theme_id, make_icon, make_tool_icon)
+from session import _session_lock, session_enabled, shape_to_dict
+from diag import enabled, log
+from i18n import (AUTO, LANGUAGES, get_setting, language_name, saved_language,
+                  set_setting, system_language, tr)
 from watermark import WatermarkDialog, load_default, save_default
-from i18n import tr
 
 
 class _MultilineTextEdit(QPlainTextEdit):
@@ -28,8 +34,10 @@ class _MultilineTextEdit(QPlainTextEdit):
     cancel_requested = Signal()
 
     def keyPressEvent(self, event):
-        if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
-                and event.modifiers() & Qt.ControlModifier):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if event.modifiers() & Qt.ShiftModifier:
+                super().keyPressEvent(event)
+                return
             self.commit_requested.emit()
             return
         if event.key() == Qt.Key_Escape:
@@ -246,7 +254,7 @@ PALETTE = ["#e53935", "#fb8c00", "#fdd835", "#43a047", "#00acc1",
 HANDLE_SIZE = 8      # 选中图形四角/四边句柄的显示大小（屏幕像素）
 HANDLE_HIT = 11      # 句柄的点击容差
 
-RAIL_WIDTH = 56      # 左侧工具条总宽（44 按钮 + 3+3 边距 + 6 滚动条）
+RAIL_WIDTH = 50      # 左侧工具条总宽（36 按钮 + 4+4 边距 + 6 滚动条）
 RAIL_MIN_H = 64      # 工具条滚动区最小高度（约一个半按钮，窗口才能压得很矮）
 RAIL_VISIBLE_SETTING = "editor_tool_rail"   # 「显示左侧工具条」开关
 
@@ -343,6 +351,81 @@ class FlowLayout(QLayout):
         return max(self._spacing, y - rect.y() + m.bottom())
 
 
+class _EditorTabBar(QTabBar):
+    """支持悬停缩略图预览、中键关闭与右键菜单的现代化标签栏。"""
+
+    middle_clicked = Signal(int)
+    context_menu_requested = Signal(int, QPoint)
+    tab_hovered = Signal(int, QPoint)
+    tab_hover_left = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self._hover_idx = -1
+
+    def _update_hover(self, local_pos: QPoint):
+        idx = self.tabAt(local_pos)
+        if idx >= 0:
+            if idx != self._hover_idx:
+                self._hover_idx = idx
+                r = self.tabRect(idx)
+                anchor = self.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
+                self.tab_hovered.emit(idx, anchor)
+        elif self._hover_idx >= 0:
+            self._hover_idx = -1
+            self.tab_hover_left.emit()
+
+    def event(self, e):
+        et = e.type()
+        if et == QEvent.ToolTip:
+            idx = self.tabAt(e.pos())
+            if idx >= 0:
+                self._hover_idx = idx
+                r = self.tabRect(idx)
+                self.tab_hovered.emit(idx, self.mapToGlobal(QPoint(r.left(), r.bottom() + 4)))
+                e.accept()
+                return True
+        elif et in (QEvent.HoverEnter, QEvent.HoverMove):
+            self._update_hover(e.position().toPoint())
+        elif et == QEvent.HoverLeave:
+            self._hover_idx = -1
+            self.tab_hover_left.emit()
+        return super().event(e)
+
+    def mouseMoveEvent(self, e):
+        self._update_hover(e.position().toPoint())
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover_idx = -1
+        self.tab_hover_left.emit()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        self._hover_idx = -1
+        self.tab_hover_left.emit()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MiddleButton:
+            idx = self.tabAt(e.position().toPoint())
+            if idx >= 0:
+                self.tab_hover_left.emit()
+                self.middle_clicked.emit(idx)
+                e.accept()
+                return
+        super().mouseReleaseEvent(e)
+
+    def contextMenuEvent(self, e):
+        idx = self.tabAt(e.pos())
+        if idx >= 0:
+            self.context_menu_requested.emit(idx, e.globalPos())
+            e.accept()
+            return
+        super().contextMenuEvent(e)
+
+
 class Canvas(QWidget):
     """底图 + 标注列表的绘制与交互。坐标均为图像像素坐标。"""
 
@@ -354,13 +437,33 @@ class Canvas(QWidget):
     float_changed = Signal()   # 浮动粘贴的开始/固定/取消（宿主据此刷新菜单）
     context_action = Signal(str)   # 右键菜单请求：front/up/down/back/dup/rot15/rot0
 
-    def __init__(self, pixmap: QPixmap, parent=None):
+    def __init__(self, pixmap: QPixmap | None = None, parent=None, *,
+                 lazy_path: str | None = None, lazy_size=None,
+                 lazy_dpr: float = 1.0, session_uid: str = "",
+                 session_rev: int = 0):
         super().__init__(parent)
-        self.base_pixmap = QPixmap(pixmap)
-        # 保留截图自带的 devicePixelRatio：图形坐标统一用"图像物理像素"，
-        # 画布控件尺寸用"逻辑像素"（物理 / dpr），这样 100% 缩放时
-        # 1 个图像像素恰好落在 1 个屏幕物理像素上，不会被系统放大而发虚。
-        self.dpr = float(self.base_pixmap.devicePixelRatio() or 1.0)
+        self._session_uid = session_uid or uuid.uuid4().hex[:12]
+        self._pixmap_rev = int(session_rev or 0)
+        import time as _time
+        self._created_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+        self._thumb_cache = None
+        self._thumb_rev = -1
+        self._lazy_path = Path(lazy_path) if lazy_path else None
+        self._session_file = Path(lazy_path) if lazy_path else None
+        self._saved_rev = int(session_rev or 0) if lazy_path else -1
+        if pixmap is not None:
+            self._base_pixmap: QPixmap | None = QPixmap(pixmap)
+            self._lazy_size = self._base_pixmap.size()
+            # 保留截图自带的 devicePixelRatio：图形坐标统一用"图像物理像素"，
+            # 画布控件尺寸用"逻辑像素"（物理 / dpr），这样 100% 缩放时
+            # 1 个图像像素恰好落在 1 个屏幕物理像素上，不会被系统放大而发虚。
+            self.dpr = float(self._base_pixmap.devicePixelRatio() or 1.0)
+        else:
+            self._base_pixmap = None
+            w = int(lazy_size[0]) if lazy_size else 1
+            h = int(lazy_size[1]) if lazy_size else 1
+            self._lazy_size = QSize(max(1, w), max(1, h))
+            self.dpr = float(lazy_dpr or 1.0)
         self.shapes: list = []
         # 拖动查看（平移画面）的状态
         self._panning = False
@@ -375,6 +478,9 @@ class Canvas(QWidget):
         self.fit_mode = True
         self.color = QColor(PALETTE[0])
         self.pen_width = 3
+        self.fill = False
+        self.mosaic_blur = False
+        self.highlight_rect = False
         self.font_size = 20
         self.step_diameter = 36        # 序号圆直径，独立于字号
         self.step_counter = 1
@@ -417,10 +523,82 @@ class Canvas(QWidget):
         self._apply_size()
 
     # ---------- 基础 ----------
+    @property
+    def base_pixmap(self) -> QPixmap:
+        if self._base_pixmap is None:
+            self.ensure_loaded()
+        return self._base_pixmap
+
+    @base_pixmap.setter
+    def base_pixmap(self, value: QPixmap):
+        self._base_pixmap = value
+        self._pixmap_rev += 1
+        self._lazy_path = None
+        if value is not None and not value.isNull():
+            self._lazy_size = value.size()
+
+    def is_loaded(self) -> bool:
+        return self._base_pixmap is not None
+
+    def image_size(self) -> QSize:
+        if self._base_pixmap is not None:
+            return self._base_pixmap.size()
+        return QSize(self._lazy_size)
+
+    def thumbnail_pixmap(self, max_w: int = 280, max_h: int = 190) -> QPixmap:
+        """生成/复用缩略图：未解码的历史标签用 QImageReader 按目标尺寸快速解码，不占全量内存。"""
+        if self._thumb_cache is not None and self._thumb_rev == self._pixmap_rev:
+            return self._thumb_cache
+        pix = QPixmap()
+        if self._base_pixmap is not None and not self._base_pixmap.isNull():
+            pix = self._base_pixmap.scaled(
+                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        else:
+            path = self._lazy_path or self._session_file
+            if path is not None:
+                with _session_lock:
+                    if path.exists():
+                        reader = QImageReader(str(path))
+                        sz = reader.size()
+                        if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                            scaled = sz.scaled(max_w, max_h, Qt.KeepAspectRatio)
+                            reader.setScaledSize(scaled)
+                        img = reader.read()
+                        if img.isNull():
+                            img = QImage(str(path))
+                        if not img.isNull():
+                            pix = QPixmap.fromImage(img).scaled(
+                                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if not pix.isNull():
+            pix.setDevicePixelRatio(1.0)
+            self._thumb_cache = pix
+            self._thumb_rev = self._pixmap_rev
+        return pix
+
+    def ensure_loaded(self):
+        if self._base_pixmap is not None:
+            return
+        pix = QPixmap()
+        path = self._lazy_path or self._session_file
+        if path is not None:
+            with _session_lock:
+                if path.exists():
+                    img = QImage(str(path))
+                    if not img.isNull():
+                        pix = QPixmap.fromImage(img)
+                        pix.setDevicePixelRatio(self.dpr)
+        if pix.isNull():
+            pix = QPixmap(self._lazy_size)
+            pix.fill(QColor(24, 26, 32))
+            pix.setDevicePixelRatio(self.dpr)
+        self._base_pixmap = pix
+        self._lazy_size = pix.size()
+
     def _apply_size(self):
         """画布逻辑尺寸 = 图像物理像素 / dpr × 缩放。"""
-        self.setFixedSize(max(1, round(self.base_pixmap.width() / self.dpr * self.zoom)),
-                          max(1, round(self.base_pixmap.height() / self.dpr * self.zoom)))
+        sz = self.image_size()
+        self.setFixedSize(max(1, round(sz.width() / self.dpr * self.zoom)),
+                          max(1, round(sz.height() / self.dpr * self.zoom)))
 
     def to_image(self, widget_pos) -> QPointF:
         """控件坐标 → 图像物理像素坐标。"""
@@ -582,7 +760,7 @@ class Canvas(QWidget):
             self._resizing = None
             # 先看是否点在缩放/旋转句柄上（优先于选中/移动）
             if self._selected is not None:
-                hit = int(HANDLE_HIT / self.zoom) + 2
+                hit = HANDLE_HIT * self.dpr / self.zoom + 2
                 for i, hp in enumerate(self._selected.rotated_handles()):
                     if (abs(hp.x() - pos.x()) <= hit and abs(hp.y() - pos.y()) <= hit):
                         self.push_undo()
@@ -593,9 +771,10 @@ class Canvas(QWidget):
             self._moving = None
             self._selected = None
             self._move_snapshot = False
+            tol = 6.0 * self.dpr / self.zoom
             for shape in reversed(self.shapes):  # 最上层优先
                 # 命中判定要在图形**自身坐标**里做（旋转过的图形点不准会很难选）
-                if shape.contains(shape.world_to_local(pos), 6 / self.zoom):
+                if shape.contains(shape.world_to_local(pos), tol):
                     self._selected = shape
                     self._moving = shape
                     self._move_last = pos
@@ -637,17 +816,20 @@ class Canvas(QWidget):
         if self.tool == "pen":
             self._current = PenShape(self.color, self.pen_width, [pos])
         elif self.tool == "rect":
-            self._current = RectShape(self.color, self.pen_width, QRectF(pos, pos))
+            self._current = RectShape(self.color, self.pen_width, QRectF(pos, pos), fill=self.fill)
         elif self.tool == "ellipse":
-            self._current = EllipseShape(self.color, self.pen_width, QRectF(pos, pos))
+            self._current = EllipseShape(self.color, self.pen_width, QRectF(pos, pos), fill=self.fill)
         elif self.tool == "line":
             self._current = LineShape(self.color, self.pen_width, pos, pos)
         elif self.tool == "arrow":
             self._current = ArrowShape(self.color, self.pen_width, pos, pos)
         elif self.tool == "highlight":
-            self._current = HighlightShape(self.color, self.pen_width, QRectF(pos, pos))
+            if self.highlight_rect:
+                self._current = HighlightShape(self.color, self.pen_width, rect=QRectF(pos, pos))
+            else:
+                self._current = HighlightShape(self.color, self.pen_width, points=[pos])
         elif self.tool == "mosaic":
-            self._current = MosaicShape(self.color, self.pen_width, QRectF(pos, pos))
+            self._current = MosaicShape(self.color, self.pen_width, QRectF(pos, pos), blur=self.mosaic_blur)
         self.update()
 
     def mouseMoveEvent(self, e):
@@ -712,8 +894,16 @@ class Canvas(QWidget):
         if not self._dragging or self._current is None:
             return
         cur = self._current
-        if isinstance(cur, PenShape):
-            cur.add_point(pos)
+        if isinstance(cur, PenShape) or (isinstance(cur, HighlightShape) and cur.points is not None):
+            p_next = pos
+            if isinstance(cur, HighlightShape) and (e.modifiers() & Qt.ShiftModifier) and cur.points:
+                # 自由笔触按住 Shift：锁定水平/垂直直线，划单行文本也笔直
+                p0 = cur.points[0]
+                if abs(pos.x() - p0.x()) >= abs(pos.y() - p0.y()):
+                    p_next = QPointF(pos.x(), p0.y())
+                else:
+                    p_next = QPointF(p0.x(), pos.y())
+            cur.add_point(p_next)
         elif isinstance(cur, LineShape):
             p2 = pos
             if e.modifiers() & Qt.ShiftModifier:  # 锁定 45° 方向
@@ -766,9 +956,11 @@ class Canvas(QWidget):
         if self._current is not None:
             # 过滤掉过小的误触
             br = self._current.bounding_rect()
-            too_small = (not isinstance(self._current, PenShape)
-                         and br.width() < 3 and br.height() < 3)
-            if isinstance(self._current, PenShape) and len(self._current.points) < 2:
+            is_freehand = isinstance(self._current, PenShape) or (
+                isinstance(self._current, HighlightShape) and self._current.points is not None
+            )
+            too_small = (not is_freehand and br.width() < 3 and br.height() < 3)
+            if is_freehand and len(self._current.points) < 2:
                 too_small = True
             if not too_small:
                 self.push_undo()
@@ -797,10 +989,16 @@ class Canvas(QWidget):
                 return
 
     def contextMenuEvent(self, e):
-        """右键菜单：图层顺序 / 再制 / 旋转 / 删除 / 粘贴相关。
-
-        以前画布右键没反应，只能去编辑菜单里找；做指引时这些操作很常用。
-        """
+        """右键菜单：若右击落在某个图形上则自动先选中它。"""
+        pos = self.clamp(self.to_image(e.pos()))
+        tol = 6.0 * self.dpr / self.zoom
+        if self._selected is None or not self._selected.contains(self._selected.world_to_local(pos), tol):
+            for shape in reversed(self.shapes):
+                if shape.contains(shape.world_to_local(pos), tol):
+                    self._selected = shape
+                    self.selection_changed.emit(shape)
+                    self.update()
+                    break
         menu = QMenu(self)
         has_sel = self._selected is not None and self._selected in self.shapes
         if self._float_pix is not None:
@@ -939,34 +1137,87 @@ class Canvas(QWidget):
 
     # ---------- 文字输入 ----------
     def _open_text_editor(self, pos: QPointF, target=None):
-        """打开行内文字输入。target 是已有的 TextShape 时表示**改文字**。"""
+        """打开行内文字输入（紧凑自适应大小 + 小号提示条）。"""
         self._text_pos = pos
         self._text_target = target
         edit = _MultilineTextEdit(self)
-        edit.setPlaceholderText(tr("输入文字，Ctrl+Enter 确认 / Esc 取消"))
+        edit.setPlaceholderText(tr("输入文字…"))
+        edit.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         font = edit.font()
         size = int(getattr(target, "font_size", self.font_size) or self.font_size)
-        font.setPixelSize(max(12, int(size * self.zoom)))
+        scale = self.zoom / max(0.5, self.dpr)
+        px_size = max(12, int(size * scale))
+        font.setPixelSize(px_size)
         fam = getattr(target, "family", "") or getattr(self, "font_family", "")
         if fam:
             font.setFamily(fam)
         edit.setFont(font)
-        edit.setStyleSheet(f"color: {self.color.name()}; background: rgba(255,255,255,220);"
-                           "border: 1px dashed #888;")
-        edit.move(int(pos.x() * self.zoom), int(pos.y() * self.zoom))
-        edit.resize(max(240, int(size * self.zoom * 12)),
-                    max(80, edit.sizeHint().height() + 6))
-        if target is not None:                 # 改已有的：填上原文并全选，直接就能改
+        txt_col = getattr(target, "color", self.color)
+        lum = 0.299 * txt_col.red() + 0.587 * txt_col.green() + 0.114 * txt_col.blue()
+        bg_rgba = "rgba(22, 24, 30, 225)" if lum > 170 else "rgba(255, 255, 255, 235)"
+        edit.setStyleSheet(
+            f"color: {txt_col.name()}; background: {bg_rgba};"
+            f"border: 1px dashed {current_theme()['accent']}; border-radius: 5px; padding: 3px 6px;")
+
+        wpos = self.to_widget(pos)
+        if target is not None:
             edit.setPlainText(str(target.text))
             edit.selectAll()
+
+        fixed_bw = float(getattr(target, "box_width", 0.0) or 0.0)
+        if fixed_bw > 0:
+            edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+
+        def _fit_box():
+            fm = edit.fontMetrics()
+            lines = (edit.toPlainText() or tr("输入文字…")).split("\n")
+            tw = max((fm.horizontalAdvance(ln) for ln in lines), default=80)
+            line_h = fm.lineSpacing()
+            if fixed_bw > 0:
+                bw = max(60, min(max(180, self.width() - 16), int(round(fixed_bw * scale)) + 18))
+                doc_h = int(round(edit.document().size().height() * line_h + 14))
+                bh = max(line_h + 12, min(max(120, self.height() - 16), doc_h))
+            else:
+                bw = max(110, min(max(180, self.width() - 16), tw + 28))
+                bh = max(line_h + 12, min(max(120, self.height() - 16), line_h * len(lines) + 14))
+            bx = int(min(max(2, wpos.x()), max(2, self.width() - bw - 2)))
+            by = int(min(max(2, wpos.y()), max(2, self.height() - bh - 2)))
+            edit.setGeometry(bx, by, bw, bh)
+            if getattr(self, "_text_hint", None) is not None:
+                hw = self._text_hint.width()
+                hh = self._text_hint.height()
+                hx = int(min(max(2, bx), max(2, self.width() - hw - 2)))
+                hy = by + bh + 4 if by + bh + hh + 6 <= self.height() else max(2, by - hh - 4)
+                self._text_hint.move(hx, hy)
+
+        # 独立 11px 小号提示条，避免随字号放大挡住画面
+        hint = QLabel(tr("Enter 确认 · Shift+Enter 换行 · Esc 取消"), self)
+        hint.setStyleSheet(
+            f"background: {current_theme()['surface_2']}; color: {current_theme()['text_dim']};"
+            f"border: 1px solid {current_theme()['border']}; border-radius: 4px;"
+            "font-size: 11px; padding: 2px 6px;")
+        hint.adjustSize()
+        self._text_hint = hint
+
+        _fit_box()
+        edit.textChanged.connect(_fit_box)
         edit.commit_requested.connect(self._commit_text)
         edit.cancel_requested.connect(self._cancel_text)
         edit.show()
+        hint.show()
         edit.setFocus()
         self._text_edit = edit
 
+    def _clear_text_hint(self):
+        hint = getattr(self, "_text_hint", None)
+        if hint is not None:
+            self._text_hint = None
+            hint.deleteLater()
+
     def _cancel_text(self):
         """丢弃正在输入的文字。"""
+        self._clear_text_hint()
         if self._text_edit is None:
             return
         edit = self._text_edit
@@ -975,6 +1226,7 @@ class Canvas(QWidget):
         edit.deleteLater()
 
     def _commit_text(self):
+        self._clear_text_hint()
         if self._text_edit is None:
             return
         edit = self._text_edit
@@ -1231,6 +1483,7 @@ class Canvas(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         self._draw_float(p)                  # 和预览用同一套画法，保证一致
         p.end()
+        self._pixmap_rev += 1
         self._float_pix = None
         self._float_from = None
         self._float_handle = None
@@ -1506,6 +1759,25 @@ class Canvas(QWidget):
         painter.scale(self.zoom, self.zoom)
         # 缩小时用平滑滤波（不然文字发虚/锯齿）；放大时保持像素锐利；
         # 只对底图启用，马赛克等图形的像素化效果不受影响。
+        if self.base_pixmap.hasAlphaChannel():
+            # 透明底图（如投影/手撕纸边框）铺棋盘格，便于看清透明边界
+            cell = max(8.0, 10.0 / max(0.25, self.zoom))
+            lw = self.base_pixmap.width() / self.dpr
+            lh = self.base_pixmap.height() / self.dpr
+            c1 = QColor("#2a2d35") if current_theme()["dark"] else QColor("#e6e9ef")
+            c2 = QColor("#22252c") if current_theme()["dark"] else QColor("#f7f9fc")
+            painter.fillRect(QRectF(0, 0, lw, lh), c2)
+            y = 0.0
+            row_i = 0
+            while y < lh:
+                x = (cell if row_i % 2 else 0.0)
+                ch = min(cell, lh - y)
+                while x < lw:
+                    cw = min(cell, lw - x)
+                    painter.fillRect(QRectF(x, y, cw, ch), c1)
+                    x += cell * 2
+                y += cell
+                row_i += 1
         painter.setRenderHint(QPainter.SmoothPixmapTransform, self.zoom < 1.0)
         painter.drawPixmap(0, 0, self.base_pixmap)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
@@ -1547,13 +1819,14 @@ class Canvas(QWidget):
                 painter.drawEllipse(rp, hs * 0.6, hs * 0.6)
         # 选中框 + 缩放句柄（细实线 + 白色句柄，现代编辑器风格）
         if self._selected is not None and self.tool == "select":
-            hs = HANDLE_SIZE / self.zoom
-            corners = self._selected.rotated_corners()
-            painter.setPen(QPen(QColor(ACCENT), 1.4 / self.zoom))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawPolygon(QPolygonF(corners))      # 跟着旋转的选中框
+            hs = HANDLE_SIZE * self.dpr / self.zoom
             handles = self._selected.rotated_handles()
-            painter.setPen(QPen(QColor(ACCENT), 1.2 / self.zoom))
+            if len(handles) >= 8:
+                corners = self._selected.rotated_corners()
+                painter.setPen(QPen(QColor(ACCENT), 1.4 * self.dpr / self.zoom))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawPolygon(QPolygonF(corners))  # 跟着旋转的选中框
+            painter.setPen(QPen(QColor(ACCENT), 1.2 * self.dpr / self.zoom))
             painter.setBrush(QColor("#ffffff"))
             for hp in handles[:8]:
                 painter.drawRect(QRectF(hp.x() - hs / 2, hp.y() - hs / 2, hs, hs))
@@ -1585,6 +1858,10 @@ class Canvas(QWidget):
                 self.to_widget(rect.bottomRight()) + QPointF(-70, -6),
                 f"{int(rect.width())} × {int(rect.height())}")
         painter.restore()
+        # 画布外框：浅色主题下截取白底网页也能一眼看清截图边缘
+        painter.setPen(QPen(QColor(current_theme()["border_strong"]), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
         # 取色工具的像素放大镜（窗口坐标，不随画布缩放）
         if self.tool == "pick" and self._hover_pos is not None:
             self._draw_pick_magnifier(painter)
@@ -1723,6 +2000,229 @@ class ExpandEdgesDialog(QDialog):
                 "color": self._color.name()}
 
 
+class SettingsDialog(QDialog):
+    """编辑器内统一偏好设置对话框（常规 / 截图 / 全局热键 / 保存与特效）。"""
+
+    def __init__(self, editor: "EditorWindow", app_bridge=None):
+        super().__init__(editor)
+        self._editor = editor
+        self._bridge = app_bridge
+        self.setWindowTitle(tr("偏好设置"))
+        self.setMinimumWidth(520)
+
+        root = QVBoxLayout(self)
+        tabs = QTabWidget()
+        tabs.setDocumentMode(True)
+        root.addWidget(tabs)
+
+        # ---- 1. 常规与外观 ----
+        tab_gen = QWidget()
+        g_lay = QVBoxLayout(tab_gen)
+        g_lay.setSpacing(10)
+        from PySide6.QtWidgets import QFormLayout
+        form_g = QFormLayout()
+        form_g.setSpacing(10)
+
+        self.cmb_theme = QComboBox()
+        for tid, info in THEMES.items():
+            self.cmb_theme.addItem(tr(info["name"]), tid)
+        idx_t = self.cmb_theme.findData(current_theme_id())
+        if idx_t >= 0:
+            self.cmb_theme.setCurrentIndex(idx_t)
+        self.cmb_theme.currentIndexChanged.connect(self._on_theme_changed)
+        form_g.addRow(tr("界面主题"), self.cmb_theme)
+
+        self.cmb_lang = QComboBox()
+        for code, name in LANGUAGES:
+            self.cmb_lang.addItem(name, code)
+        self.cmb_lang.addItem(
+            tr("跟随系统") + f"（{language_name(system_language())}）", AUTO)
+        idx_l = self.cmb_lang.findData(saved_language())
+        if idx_l >= 0:
+            self.cmb_lang.setCurrentIndex(idx_l)
+        self.cmb_lang.currentIndexChanged.connect(self._on_lang_changed)
+        form_g.addRow(tr("语言"), self.cmb_lang)
+        g_lay.addLayout(form_g)
+
+        self.chk_restore = QCheckBox(tr("启动时恢复上次的截图"))
+        self.chk_restore.setChecked(session_enabled())
+        self.chk_restore.toggled.connect(editor._toggle_restore_session)
+        g_lay.addWidget(self.chk_restore)
+
+        self.chk_update = QCheckBox(tr("启动时自动检查更新"))
+        self.chk_update.setChecked(bool(get_setting("update_auto_check", True)))
+        self.chk_update.toggled.connect(
+            lambda on: set_setting("update_auto_check", bool(on)))
+        g_lay.addWidget(self.chk_update)
+
+        self.chk_notify_ready = QCheckBox(tr("启动时显示托盘提示气泡"))
+        self.chk_notify_ready.setChecked(bool(get_setting("notify_on_ready", False)))
+        self.chk_notify_ready.toggled.connect(
+            lambda on: set_setting("notify_on_ready", bool(on)))
+        g_lay.addWidget(self.chk_notify_ready)
+        g_lay.addStretch(1)
+        tabs.addTab(tab_gen, tr("常规"))
+
+        # ---- 2. 截图行为 ----
+        tab_cap = QWidget()
+        c_lay = QVBoxLayout(tab_cap)
+        c_lay.setSpacing(10)
+
+        self.chk_keep = QCheckBox(tr("截图时不最小化编辑器"))
+        self.chk_keep.setChecked(keep_editor_on_capture())
+        self.chk_keep.toggled.connect(self._on_keep_toggled)
+        c_lay.addWidget(self.chk_keep)
+
+        self.chk_autocopy = QCheckBox(tr("截图后自动复制到剪贴板"))
+        self.chk_autocopy.setChecked(auto_copy_on_capture())
+        self.chk_autocopy.toggled.connect(self._on_autocopy_toggled)
+        c_lay.addWidget(self.chk_autocopy)
+
+        form_c = QFormLayout()
+        self.cmb_delay = QComboBox()
+        for sec in CAPTURE_DELAY_CHOICES:
+            lbl = tr("不延迟（立即截图）") if sec == 0 else tr("{} 秒后抓屏", sec)
+            self.cmb_delay.addItem(lbl, sec)
+        idx_d = self.cmb_delay.findData(capture_delay_seconds())
+        if idx_d >= 0:
+            self.cmb_delay.setCurrentIndex(idx_d)
+        self.cmb_delay.currentIndexChanged.connect(self._on_delay_changed)
+        form_c.addRow(tr("延迟截图"), self.cmb_delay)
+        c_lay.addLayout(form_c)
+
+        self.chk_scroll = QCheckBox(tr("启用滚动长截图（不稳定）"))
+        self.chk_scroll.setChecked(bool(get_setting("scroll_capture_enabled", False)))
+        self.chk_scroll.toggled.connect(self._on_scroll_toggled)
+        c_lay.addWidget(self.chk_scroll)
+        c_lay.addStretch(1)
+        tabs.addTab(tab_cap, tr("截图"))
+
+        # ---- 3. 全局热键 ----
+        tab_hk = QWidget()
+        h_lay = QFormLayout(tab_hk)
+        h_lay.setSpacing(10)
+        self._hk_labels = {}
+        for which, label in (
+                ("region", tr("区域截图")),
+                ("full", tr("全屏截图")),
+                ("win", tr("活动窗口截图"))):
+            row = QHBoxLayout()
+            lab = QLabel()
+            lab.setMinimumWidth(160)
+            self._hk_labels[which] = lab
+            row.addWidget(lab, 1)
+            b_edit = QPushButton(tr("修改…"))
+            b_edit.clicked.connect(lambda _=False, w=which: self._edit_hk(w))
+            b_auto = QPushButton(tr("自动"))
+            b_auto.clicked.connect(lambda _=False, w=which: self._set_hk("", w))
+            b_off = QPushButton(tr("禁用"))
+            b_off.clicked.connect(lambda _=False, w=which: self._set_hk("none", w))
+            for b in (b_edit, b_auto, b_off):
+                row.addWidget(b)
+            h_lay.addRow(label, row)
+        self._refresh_hk_labels()
+        tabs.addTab(tab_hk, tr("全局热键"))
+
+        # ---- 4. 保存与特效 ----
+        tab_sv = QWidget()
+        s_lay = QVBoxLayout(tab_sv)
+        s_lay.setSpacing(10)
+        row_dir = QHBoxLayout()
+        row_dir.addWidget(QLabel(tr("快速保存目录")))
+        self.dir_edit = QLineEdit(str(editor.quick_save_dir()))
+        self.dir_edit.setReadOnly(True)
+        row_dir.addWidget(self.dir_edit, 1)
+        b_dir = QPushButton(tr("浏览…"))
+        b_dir.clicked.connect(self._pick_dir)
+        row_dir.addWidget(b_dir)
+        s_lay.addLayout(row_dir)
+
+        row_fx = QHBoxLayout()
+        b_wm = QPushButton(tr("编辑默认水印…"))
+        b_wm.clicked.connect(editor.edit_default_watermark)
+        b_bd = QPushButton(tr("编辑默认边框…"))
+        b_bd.clicked.connect(editor.edit_default_border)
+        b_clr = QPushButton(tr("清除上次的截图缓存"))
+        b_clr.clicked.connect(editor._clear_session_cache)
+        row_fx.addWidget(b_wm)
+        row_fx.addWidget(b_bd)
+        row_fx.addWidget(b_clr)
+        s_lay.addLayout(row_fx)
+        s_lay.addStretch(1)
+        tabs.addTab(tab_sv, tr("保存与特效"))
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close, self)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.Close).setText(tr("关闭"))
+        root.addWidget(buttons)
+
+    def _on_theme_changed(self):
+        tid = self.cmb_theme.currentData()
+        if self._bridge is not None and hasattr(self._bridge, "_switch_theme"):
+            self._bridge._switch_theme(tid)
+        else:
+            self._editor._switch_theme(tid)
+
+    def _on_lang_changed(self):
+        code = self.cmb_lang.currentData()
+        if self._bridge is not None and hasattr(self._bridge, "_switch_language"):
+            self._bridge._switch_language(code)
+        else:
+            self._editor._switch_language(code)
+
+    def _on_keep_toggled(self, on: bool):
+        self._editor.act_keep_editor.setChecked(bool(on))
+
+    def _on_autocopy_toggled(self, on: bool):
+        self._editor.act_auto_copy.setChecked(bool(on))
+
+    def _on_delay_changed(self):
+        sec = int(self.cmb_delay.currentData() or 0)
+        if self._bridge is not None and hasattr(self._bridge, "_set_capture_delay"):
+            self._bridge._set_capture_delay(sec, quiet=True)
+        else:
+            set_setting(CAPTURE_DELAY_SETTING, sec)
+        self._editor.act_delay.blockSignals(True)
+        self._editor.act_delay.setChecked(sec > 0)
+        self._editor.act_delay.blockSignals(False)
+
+    def _on_scroll_toggled(self, on: bool):
+        if self._bridge is not None and hasattr(self._bridge, "_toggle_scroll_enabled"):
+            self._bridge._toggle_scroll_enabled(bool(on))
+            self.chk_scroll.blockSignals(True)
+            self.chk_scroll.setChecked(self._bridge.scroll_enabled())
+            self.chk_scroll.blockSignals(False)
+        else:
+            set_setting("scroll_capture_enabled", bool(on))
+
+    def _edit_hk(self, which: str):
+        if self._bridge is not None and hasattr(self._bridge, "custom_hotkey"):
+            self._bridge.custom_hotkey(which)
+            self._refresh_hk_labels()
+
+    def _set_hk(self, spec: str, which: str):
+        if self._bridge is not None and hasattr(self._bridge, "set_hotkey"):
+            self._bridge.set_hotkey(spec, which, quiet=True)
+            self._refresh_hk_labels()
+
+    def _refresh_hk_labels(self):
+        for which, lab in self._hk_labels.items():
+            if self._bridge is not None:
+                txt = {
+                    "region": getattr(self._bridge, "hotkey_text", ""),
+                    "full": getattr(self._bridge, "full_hotkey_text", ""),
+                    "win": getattr(self._bridge, "win_hotkey_text", ""),
+                }.get(which, "")
+            else:
+                from main import saved_hotkey
+                txt = saved_hotkey(which)
+            lab.setText(txt if txt else tr("已禁用"))
+
+    def _pick_dir(self):
+        self._editor.choose_quick_save_dir()
+        self.dir_edit.setText(str(self._editor.quick_save_dir()))
+
+
 class EditorWindow(QMainWindow):
     """FSCapture 风格编辑器主窗口。"""
 
@@ -1736,20 +2236,40 @@ class EditorWindow(QMainWindow):
         super().__init__(parent)
         self.setWindowTitle(tr("PyShot 编辑器"))
         self._prev_tool = "select"
+        self._app_bridge = None
         # 跨标签共享的绘制属性（切标签/新截图沿用当前工具与样式）
         self._shared = {"tool": "select", "color": QColor(PALETTE[0]),
-                        "pen_width": 3, "font_size": 20, "step_diameter": 36,
+                        "pen_width": 3, "fill": False, "mosaic_blur": False, "highlight_rect": False, "font_size": 20, "font_family": "", "step_diameter": 36,
                         "float_style": {"shadow": False, "stroke": False,
                                         "radius": 0, "stroke_color": "#ffffff",
                                         "stroke_width": 3}}
 
-        # 标签页：一次会话里的多张截图
+        # 标签页：支持横向滚动、中键关闭、右键菜单与下拉快速跳转
         self.tabs = QTabWidget()
         self.tabs.setObjectName("canvasTabs")
+        tbar = _EditorTabBar(self.tabs)
+        tbar.middle_clicked.connect(self.close_tab)
+        tbar.context_menu_requested.connect(self._show_tab_menu)
+        self.tabs.setTabBar(tbar)
+        self._hover_tab_idx = -1
+        self._tab_watch_timer = QTimer(self)
+        self._tab_watch_timer.setInterval(150)
+        self._tab_watch_timer.timeout.connect(self._poll_tab_bar_hover)
+        self._tab_watch_timer.start()
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.ElideRight)
         self.tabs.setMovable(True)
         self.tabs.setDocumentMode(True)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        self._tab_list_btn = QToolButton()
+        self._tab_list_btn.setObjectName("tablistbtn")
+        self._tab_list_btn.setText("▾")
+        self._tab_list_btn.setToolTip(tr("标签列表"))
+        self._tab_list_btn.setCursor(Qt.PointingHandCursor)
+        self._tab_list_btn.clicked.connect(self._show_tab_list_popup)
+        self.tabs.setCornerWidget(self._tab_list_btn, Qt.TopRightCorner)
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -1802,19 +2322,62 @@ class EditorWindow(QMainWindow):
 
     # ---------- 空状态 ----------
     def _build_empty_page(self) -> QWidget:
-        """没有图片时的提示页（编辑器可以直接打开，不必先选文件）。"""
+        """没有图片时的引导卡片：直接提供截图、打开图片、粘贴剪贴板入口。"""
         page = QWidget()
-        lay = QVBoxLayout(page)
+        outer = QVBoxLayout(page)
+        outer.setAlignment(Qt.AlignCenter)
+
+        card = QFrame()
+        card.setObjectName("emptycard")
+        card.setMaximumWidth(460)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(32, 28, 32, 28)
+        lay.setSpacing(12)
         lay.setAlignment(Qt.AlignCenter)
+
+        icon_lab = QLabel()
+        icon_lab.setAlignment(Qt.AlignCenter)
+        icon_lab.setPixmap(make_tool_icon("camera").pixmap(QSize(40, 40)))
+        self._empty_icon = icon_lab
+        lay.addWidget(icon_lab)
+
         title = QLabel(tr("还没有图片"))
         title.setObjectName("emptytitle")
         title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(title)
+
         hint = QLabel(tr("从「文件」菜单打开图片，或直接截图 / 从剪贴板粘贴"))
         hint.setObjectName("emptyhint")
+        hint.setWordWrap(True)
         hint.setAlignment(Qt.AlignCenter)
         self.empty_hint = hint
-        lay.addWidget(title)
         lay.addWidget(hint)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        btns.setAlignment(Qt.AlignCenter)
+        b_shot = QPushButton(tr("截图"))
+        b_shot.setObjectName("primarybtn")
+        b_shot.setIcon(make_icon("camera", off_color="#ffffff", on_color="#ffffff"))
+        b_shot.setCursor(Qt.PointingHandCursor)
+        b_shot.clicked.connect(self.capture_requested)
+        self._empty_btn_shot = b_shot
+
+        b_open = QPushButton(tr("打开图片…"))
+        b_open.setCursor(Qt.PointingHandCursor)
+        b_open.clicked.connect(self.open_image)
+
+        b_clip = QPushButton(tr("打开剪贴板图片"))
+        b_clip.setCursor(Qt.PointingHandCursor)
+        b_clip.clicked.connect(self.open_from_clipboard)
+
+        btns.addWidget(b_shot)
+        btns.addWidget(b_open)
+        btns.addWidget(b_clip)
+        lay.addSpacing(4)
+        lay.addLayout(btns)
+
+        outer.addWidget(card)
         return page
 
     def _update_empty_state(self):
@@ -1849,6 +2412,10 @@ class EditorWindow(QMainWindow):
         self.act_save.setShortcut("Ctrl+S")
         self.act_save.triggered.connect(self.save_as)
         m_file.addAction(self.act_save)
+        self.act_quick_save = QAction(tr("快速保存"), self)
+        self.act_quick_save.setShortcut("Ctrl+Shift+S")
+        self.act_quick_save.triggered.connect(self.quick_save)
+        m_file.addAction(self.act_quick_save)
         m_file.addSeparator()
         self.act_close_tab = QAction(tr("关闭当前标签"), self)
         self.act_close_tab.setShortcut("Ctrl+W")
@@ -2021,6 +2588,9 @@ class EditorWindow(QMainWindow):
         # ---------- 选项 ----------
         m_opt = bar.addMenu(tr("选项"))
         self.menus["options"] = m_opt
+        self.menu_theme = QMenu(tr("界面主题"), m_opt)
+        self.menu_theme.aboutToShow.connect(self._rebuild_theme_menu)
+        m_opt.addMenu(self.menu_theme)
         self.menu_lang = QMenu(tr("语言"), m_opt)
         self.menu_lang.aboutToShow.connect(self._rebuild_language_menu)
         m_opt.addMenu(self.menu_lang)
@@ -2065,6 +2635,9 @@ class EditorWindow(QMainWindow):
         self.act_delay.toggled.connect(self._toggle_capture_delay)
         m_opt.addAction(self.act_delay)
         m_opt.addSeparator()
+        self.act_quick_dir = QAction(tr("设置快速保存目录…"), self)
+        self.act_quick_dir.triggered.connect(self.choose_quick_save_dir)
+        m_opt.addAction(self.act_quick_dir)
         self.act_clear_session = QAction(tr("清除上次的截图缓存"), self)
         self.act_clear_session.triggered.connect(self._clear_session_cache)
         m_opt.addAction(self.act_clear_session)
@@ -2075,6 +2648,12 @@ class EditorWindow(QMainWindow):
         self.act_default_border = QAction(tr("编辑默认边框…"), self)
         self.act_default_border.triggered.connect(self.edit_default_border)
         m_opt.addAction(self.act_default_border)
+        m_opt.addSeparator()
+        self.act_prefs = QAction(tr("偏好设置…"), self)
+        self.act_prefs.setShortcut("Ctrl+,")
+        self.act_prefs.setToolTip(tr("打开偏好设置 (Ctrl+,)"))
+        self.act_prefs.triggered.connect(self.open_preferences)
+        m_opt.addAction(self.act_prefs)
 
         # ---------- 帮助 ----------
         m_help = bar.addMenu(tr("帮助"))
@@ -2090,13 +2669,51 @@ class EditorWindow(QMainWindow):
         m_help.addAction(act_about)
 
         # 依赖图片的菜单项：空状态时置灰
-        self._needs_canvas = [self.act_save, self.act_close_tab, self.act_m_undo,
+        self._needs_canvas = [self.act_save, self.act_quick_save, self.act_close_tab, self.act_m_undo,
                               self.act_m_redo, self.act_m_copy, self.act_m_pin,
                               self.act_zoom_in, self.act_zoom_out,
                               self.act_zoom_100, self.act_zoom_fit,
                               self.act_m_wm, self.act_m_border,
                               self.act_resize_img, self.act_expand]
         return bar
+
+    def _rebuild_theme_menu(self):
+        """选项 → 界面主题（多套深浅现代样式实时切换）。"""
+        self.menu_theme.clear()
+        cur = current_theme_id()
+        for tid, info in THEMES.items():
+            act = QAction(tr(info["name"]), self.menu_theme)
+            act.setCheckable(True)
+            act.setChecked(cur == tid)
+            act.triggered.connect(
+                lambda checked=False, k=tid: self._switch_theme(k))
+            self.menu_theme.addAction(act)
+
+    def _switch_theme(self, theme_id: str):
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, theme_id)
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, EditorWindow):
+                w.refresh_theme()
+        self.statusBar().showMessage(
+            tr("界面主题已切换") + f"：{tr(THEMES[current_theme_id()]['name'])}", 3000)
+
+    def refresh_theme(self):
+        """主题切换后刷新按钮图标与动态样式。"""
+        for tid, btn in getattr(self, "tool_buttons", {}).items():
+            btn.setIcon(make_tool_icon(tid))
+        if hasattr(self, "btn_shot"):
+            self.btn_shot.setIcon(make_icon("camera", off_color="#ffffff", on_color="#ffffff"))
+        if hasattr(self, "btn_undo"):
+            self.btn_undo.setIcon(make_icon("undo"))
+        if hasattr(self, "btn_redo"):
+            self.btn_redo.setIcon(make_icon("redo"))
+        if hasattr(self, "_empty_icon"):
+            self._empty_icon.setPixmap(make_tool_icon("camera").pixmap(QSize(40, 40)))
+        if hasattr(self, "_empty_btn_shot"):
+            self._empty_btn_shot.setIcon(make_icon("camera", off_color="#ffffff", on_color="#ffffff"))
+        self._refresh_swatch_state()
 
     def _rebuild_language_menu(self):
         """选项 → 语言（三种语言 + 跟随系统）。"""
@@ -2374,6 +2991,10 @@ class EditorWindow(QMainWindow):
                        canvas.base_pixmap.width(), canvas.base_pixmap.height()),
                     4000)
 
+    def open_preferences(self):
+        dlg = SettingsDialog(self, self._app_bridge)
+        dlg.exec()
+
     def show_help(self):
         """打开帮助窗口（三语，内容见 help_text.py，快捷键从菜单实时收集）。"""
         from helpwin import open_help
@@ -2534,53 +3155,114 @@ class EditorWindow(QMainWindow):
             self._fit_canvas(canvas, scroll)
 
     # ---------- 会话（记住上次的截图）----------
-    def session_tabs(self) -> list:
-        """导出本窗口所有标签（底图 + 标注 + 缩放 + 标题）。"""
+    def session_tabs(self, for_background: bool = False) -> list:
+        """导出本窗口所有标签（未改动的历史标签直接复用磁盘文件）。"""
         out = []
         for i in range(self.tabs.count()):
             scroll = self.tabs.widget(i)
             canvas = scroll.widget() if isinstance(scroll, QScrollArea) else None
             if not isinstance(canvas, Canvas):
                 continue
-            out.append({"title": self.tabs.tabText(i),
-                        "zoom": float(canvas.zoom),
-                        "pixmap": canvas.base_pixmap,
-                        "shapes": list(canvas.shapes)})
+            sz = canvas.image_size()
+            shapes_list = list(canvas.shapes)
+            serialized = []
+            for sh in shapes_list:
+                d = shape_to_dict(sh)
+                if d:
+                    serialized.append(d)
+            entry = {
+                "title": self.tabs.tabText(i),
+                "zoom": float(canvas.zoom),
+                "uid": canvas._session_uid,
+                "rev": canvas._pixmap_rev,
+                "dpr": float(canvas.dpr),
+                "size": [sz.width(), sz.height()],
+                "created_at": getattr(canvas, "_created_at", ""),
+                "serialized_shapes": serialized,
+            }
+            if (canvas._session_file is not None
+                    and canvas._saved_rev == canvas._pixmap_rev
+                    and canvas._session_file.exists()):
+                entry["cached_path"] = str(canvas._session_file)
+            elif for_background:
+                entry["image"] = canvas.base_pixmap.toImage()
+            else:
+                entry["pixmap"] = canvas.base_pixmap
+                entry["shapes"] = shapes_list
+            out.append(entry)
         return out
 
     def restore_session(self, tabs: list):
-        """把上次的标签放回来（含标注）。"""
-        for tab in tabs:
-            canvas = self.add_canvas(tab["pixmap"], tab.get("title"))
-            for sh in tab.get("shapes", []):
-                canvas.shapes.append(sh)
-            try:
-                canvas.set_zoom(float(tab.get("zoom", 1.0) or 1.0))
-            except Exception:                      # noqa: BLE001
-                pass
-            canvas.update()
-            canvas.shapes_changed.emit()
+        """批量把上次的标签放回来（延迟加载历史图，不逐个切页/重排）。"""
+        if not tabs:
+            return
+        self.tabs.blockSignals(True)
+        self.tabs.setUpdatesEnabled(False)
+        try:
+            for tab in tabs:
+                pix = tab.get("pixmap")
+                if pix is not None:
+                    canvas = self.add_canvas(
+                        pix, tab.get("title"),
+                        apply_defaults=False, switch_to=False)
+                else:
+                    canvas = self.add_canvas(
+                        None, tab.get("title"),
+                        apply_defaults=False, switch_to=False,
+                        canvas_kwargs={
+                            "lazy_path": tab.get("lazy_path"),
+                            "lazy_size": tab.get("lazy_size"),
+                            "lazy_dpr": tab.get("lazy_dpr", 1.0),
+                            "session_uid": tab.get("uid", ""),
+                            "session_rev": tab.get("rev", 0),
+                        })
+                if tab.get("created_at"):
+                    canvas._created_at = str(tab["created_at"])
+                for sh in tab.get("shapes", []):
+                    canvas.shapes.append(sh)
+                try:
+                    canvas.set_zoom(float(tab.get("zoom", 1.0) or 1.0))
+                except Exception:                  # noqa: BLE001
+                    pass
+        finally:
+            self.tabs.setUpdatesEnabled(True)
+            self.tabs.blockSignals(False)
+
+        last = self.tabs.count() - 1
+        if last >= 0:
+            self.tabs.setCurrentIndex(last)
+            self._on_tab_changed(last)
+        self._update_empty_state()
+        self._refresh_actions()
 
     def notify_session_saved(self):
         """让主程序知道"内容变了，该更新会话缓存了"。"""
         self.session_dirty.emit()
 
-    def add_canvas(self, pixmap: QPixmap, title: str | None = None) -> Canvas:
-        """新增一个截图标签页并切换过去。"""
-        canvas = Canvas(pixmap)
+    def add_canvas(self, pixmap: QPixmap | None, title: str | None = None, *,
+                   apply_defaults: bool = True, switch_to: bool = True,
+                   canvas_kwargs: dict | None = None) -> Canvas:
+        """新增一个截图标签页。"""
+        canvas = Canvas(pixmap, **(canvas_kwargs or {}))
         canvas.tool = self._shared["tool"]
         canvas.color = QColor(self._shared["color"])
         canvas.pen_width = self._shared["pen_width"]
+        canvas.fill = self._shared["fill"]
+        canvas.mosaic_blur = self._shared["mosaic_blur"]
+        canvas.highlight_rect = self._shared["highlight_rect"]
         canvas.font_size = self._shared["font_size"]
+        if self._shared.get("font_family"):
+            canvas.font_family = self._shared["font_family"]
         canvas.step_diameter = self._shared["step_diameter"]
         canvas.set_float_style(**self._shared.get("float_style", {}))
-        canvas.setCursor(Qt.CrossCursor if canvas.tool != "select" else Qt.ArrowCursor)
+        canvas.set_tool_cursor()
         canvas.shapes_changed.connect(self._refresh_actions)
+        canvas.shapes_changed.connect(self.session_dirty)
         canvas.float_changed.connect(self._refresh_actions)
         canvas.context_action.connect(self._on_canvas_context)
         canvas.color_picked.connect(self._on_color_picked)
         canvas.selection_changed.connect(self._on_selection_changed)
-        canvas.escape_idle.connect(self.close)  # 空闲时 Esc 关闭编辑器
+        canvas.escape_idle.connect(self._on_canvas_escape)  # 非选择工具先退回选择，空闲再关闭
         canvas.zoom_changed.connect(lambda z, c=canvas: self._on_canvas_zoom(c, z))
 
         scroll = QScrollArea()
@@ -2589,36 +3271,41 @@ class EditorWindow(QMainWindow):
         scroll.setWidgetResizable(False)
         scroll.setAlignment(Qt.AlignCenter)
 
-        idx = self.tabs.addTab(scroll, title or tr("截图 {}").format(self.tabs.count() + 1))
-        self.tabs.setTabToolTip(
-            idx, f"{pixmap.width()} × {pixmap.height()} px\n"
-                 + tr("滚轮/Ctrl+滚轮 缩放 · 中键或空格拖动查看"))
+        import time as _time
+        sz = canvas.image_size()
+        default_title = tr("截图 {}").format(_time.strftime("%m-%d %H:%M:%S"))
+        idx = self.tabs.addTab(scroll, title or default_title)
+        # 悬停信息由自定义缩略图预览浮窗统一展示，避免原生 ToolTip 抢占
         # 自定义关闭按钮（自带图标在深色主题下几乎看不见）
         close_btn = QToolButton()
         close_btn.setObjectName("tabclose")
+        close_btn.setFixedSize(16, 16)
         close_btn.setText("✕")
         close_btn.setToolTip(tr("关闭此标签 (Ctrl+W)"))
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.clicked.connect(lambda _=False, page=scroll: self._close_page(page))
         self.tabs.tabBar().setTabButton(idx, QTabBar.RightSide, close_btn)
 
-        self.tabs.setCurrentIndex(idx)
-        self._fit_canvas(canvas, scroll)
-        # 设为默认的水印 / 边框：新截图自动加上（可 Ctrl+Z 撤销）
-        defaults = load_default()
-        if defaults.get("auto"):
-            canvas.push_undo()
-            canvas.shapes.append(WatermarkShape(defaults,
-                                                canvas.base_pixmap.size()))
-        try:
-            from border import load_border_default
-            bcfg = load_border_default()
-            if bcfg.get("auto"):
-                canvas.apply_border(bcfg)      # 内部会 push_undo，可撤销
-        except Exception:                      # noqa: BLE001
-            pass
-        self._update_empty_state()             # 有标签了：收起空状态、放开菜单
-        self.session_dirty.emit()
+        if switch_to:
+            self.tabs.setCurrentIndex(idx)
+            self._fit_canvas(canvas, scroll)
+        if apply_defaults:
+            # 设为默认的水印 / 边框：新截图自动加上（可 Ctrl+Z 撤销）
+            defaults = load_default()
+            if defaults.get("auto"):
+                canvas.push_undo()
+                canvas.shapes.append(WatermarkShape(defaults,
+                                                    canvas.base_pixmap.size()))
+            try:
+                from border import load_border_default
+                bcfg = load_border_default()
+                if bcfg.get("auto"):
+                    canvas.apply_border(bcfg)  # 内部会 push_undo，可撤销
+            except Exception:                  # noqa: BLE001
+                pass
+        if switch_to:
+            self._update_empty_state()         # 有标签了：收起空状态、放开菜单
+            self.session_dirty.emit()
         return canvas
 
     def closeEvent(self, e):
@@ -2627,6 +3314,7 @@ class EditorWindow(QMainWindow):
         不然窗口一关、标签就没了，之后点「显示编辑器」只能得到空白窗口 ——
         用户会觉得"历史不见了"（就是这么被反馈的）。
         """
+        self._hide_tab_preview()
         try:
             self.closing.emit()
         except Exception:                          # noqa: BLE001
@@ -2669,32 +3357,300 @@ class EditorWindow(QMainWindow):
         if page is not None:
             self._close_page(page)
 
-        self.tabs_closed.emit()
     def _close_page(self, page):
         idx = self.tabs.indexOf(page)
         if idx < 0:
             return
+        self._hide_tab_preview()
         self.tabs.removeTab(idx)
         self._update_empty_state()
         page.setParent(None)
         page.deleteLater()
-        if self.tabs.count() == 0:
-            self.close()          # 关掉最后一个标签 → 关闭编辑器
-        else:
+        if self.tabs.count() > 0:
             self._on_tab_changed(self.tabs.currentIndex())
+        else:
+            self._refresh_actions()
+        self.tabs_closed.emit()
+
+    def _close_pages(self, pages: list):
+        if not pages:
+            return
+        self.tabs.blockSignals(True)
+        try:
+            for page in pages:
+                idx = self.tabs.indexOf(page)
+                if idx >= 0:
+                    self.tabs.removeTab(idx)
+                    page.setParent(None)
+                    page.deleteLater()
+        finally:
+            self.tabs.blockSignals(False)
+        self._update_empty_state()
+        if self.tabs.count() > 0:
+            self._on_tab_changed(self.tabs.currentIndex())
+        else:
+            self._refresh_actions()
+        self.tabs_closed.emit()
+
+    def _show_tab_menu(self, idx: int, global_pos: QPoint):
+        if not (0 <= idx < self.tabs.count()):
+            return
+        menu = QMenu(self)
+        act_rename = menu.addAction(tr("重命名标签…"))
+        act_rename.triggered.connect(lambda: self._rename_tab(idx))
+        menu.addSeparator()
+        act_close = menu.addAction(tr("关闭此标签 (Ctrl+W)").split(" (")[0])
+        act_close.triggered.connect(lambda: self.close_tab(idx))
+        act_others = menu.addAction(tr("关闭其他标签"))
+        act_others.setEnabled(self.tabs.count() > 1)
+        act_others.triggered.connect(
+            lambda: self._close_pages([
+                self.tabs.widget(i) for i in range(self.tabs.count()) if i != idx
+            ]))
+        act_right = menu.addAction(tr("关闭右侧标签"))
+        act_right.setEnabled(idx < self.tabs.count() - 1)
+        act_right.triggered.connect(
+            lambda: self._close_pages([
+                self.tabs.widget(i) for i in range(idx + 1, self.tabs.count())
+            ]))
+        act_all = menu.addAction(tr("关闭全部标签"))
+        act_all.triggered.connect(
+            lambda: self._close_pages([
+                self.tabs.widget(i) for i in range(self.tabs.count())
+            ]))
+        menu.exec(global_pos)
+
+    def _rename_tab(self, idx: int):
+        if not (0 <= idx < self.tabs.count()):
+            return
+        old_title = self.tabs.tabText(idx)
+        new_title, ok = QInputDialog.getText(
+            self, tr("重命名标签…").rstrip("…"), tr("输入新标签名称"), text=old_title)
+        if ok and new_title.strip():
+            self.tabs.setTabText(idx, new_title.strip())
+            self.session_dirty.emit()
+
+    def _ensure_tab_preview(self):
+        if getattr(self, "_bar_preview", None) is None:
+            pv = QFrame(self, Qt.ToolTip | Qt.FramelessWindowHint)
+            pv.setObjectName("tabpreview")
+            lay = QVBoxLayout(pv)
+            lay.setContentsMargins(8, 8, 8, 8)
+            lay.setSpacing(4)
+            img_lab = QLabel(pv)
+            img_lab.setAlignment(Qt.AlignCenter)
+            cap_lab = QLabel(pv)
+            cap_lab.setObjectName("tabpreviewcap")
+            cap_lab.setAlignment(Qt.AlignCenter)
+            lay.addWidget(img_lab)
+            lay.addWidget(cap_lab)
+            self._bar_preview = pv
+            self._bar_preview_img = img_lab
+            self._bar_preview_cap = cap_lab
+        return self._bar_preview
+
+    def _poll_tab_bar_hover(self):
+        """可靠轮询标签栏悬停状态：不依赖 QTabBar 子控件事件传递。"""
+        if (not self.isVisible() or not self.isActiveWindow()
+                or self.tabs.count() == 0
+                or QApplication.activePopupWidget() is not None):
+            self._hover_tab_idx = -1
+            self._hide_tab_preview()
+            return
+        tbar = self.tabs.tabBar()
+        pos = tbar.mapFromGlobal(QCursor.pos())
+        idx = tbar.tabAt(pos) if tbar.rect().contains(pos) else -1
+        if idx < 0:
+            self._hover_tab_idx = -1
+            self._hide_tab_preview()
+            return
+        pv = getattr(self, "_bar_preview", None)
+        already_open = pv is not None and pv.isVisible()
+        if idx == self._hover_tab_idx:
+            if not already_open:
+                r = tbar.tabRect(idx)
+                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
+                if enabled():
+                    log("标签预览", f"触发 idx={idx} pos=({pos.x()},{pos.y()}) anchor=({anchor.x()},{anchor.y()})")
+                self._show_tab_preview_for(idx, anchor)
+        else:
+            self._hover_tab_idx = idx
+            if already_open:
+                r = tbar.tabRect(idx)
+                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
+                self._show_tab_preview_for(idx, anchor)
+
+    def _show_tab_preview_for(self, idx: int, anchor: QPoint):
+        if not (0 <= idx < self.tabs.count()):
+            if enabled():
+                log("标签预览", f"跳过 idx越界={idx}/{self.tabs.count()}")
+            self._hide_tab_preview()
+            return
+        scroll = self.tabs.widget(idx)
+        c = scroll.widget() if isinstance(scroll, QScrollArea) else None
+        if not isinstance(c, Canvas):
+            if enabled():
+                log("标签预览", f"跳过 非Canvas={type(c)}")
+            self._hide_tab_preview()
+            return
+        thumb = c.thumbnail_pixmap(280, 190)
+        if thumb.isNull():
+            if enabled():
+                log("标签预览", f"跳过 缩略图为空 loaded={c.is_loaded()} lazy={c._lazy_path} file={c._session_file}")
+            self._hide_tab_preview()
+            return
+        pv = self._ensure_tab_preview()
+        self._bar_preview_img.setPixmap(thumb)
+        sz = c.image_size()
+        created = getattr(c, "_created_at", "")
+        cap = f"{self.tabs.tabText(idx)} · {sz.width()}×{sz.height()}"
+        if created:
+            cap += f" · {created}"
+        self._bar_preview_cap.setText(cap)
+        pv.adjustSize()
+        scr = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        sg = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
+        px = min(max(sg.left() + 4, anchor.x()), sg.right() - pv.width() - 4)
+        py = anchor.y()
+        if py + pv.height() > sg.bottom() - 4:
+            py = max(sg.top() + 4, anchor.y() - pv.height() - 36)
+        pv.move(px, py)
+        pv.show()
+        pv.raise_()
+        if enabled():
+            log("标签预览", f"已显示 idx={idx} rect=({px},{py},{pv.width()}x{pv.height()}) thumb={thumb.width()}x{thumb.height()}")
+
+    def _hide_tab_preview(self):
+        pv = getattr(self, "_bar_preview", None)
+        if pv is not None:
+            pv.hide()
+
+    def _show_tab_list_popup(self):
+        """右侧标签列表弹窗：鼠标移到任意条目上即快速显示缩略图预览。"""
+        if self.tabs.count() == 0:
+            return
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+
+        popup = QFrame(self, Qt.Popup | Qt.FramelessWindowHint)
+        popup.setObjectName("tablistpopup")
+        p_lay = QVBoxLayout(popup)
+        p_lay.setContentsMargins(4, 4, 4, 4)
+
+        lst = QListWidget(popup)
+        lst.setMouseTracking(True)
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        p_lay.addWidget(lst)
+
+        preview = QFrame(self, Qt.ToolTip | Qt.FramelessWindowHint)
+        preview.setObjectName("tabpreview")
+        pv_lay = QVBoxLayout(preview)
+        pv_lay.setContentsMargins(8, 8, 8, 8)
+        pv_lay.setSpacing(4)
+        pv_img = QLabel(preview)
+        pv_img.setAlignment(Qt.AlignCenter)
+        pv_cap = QLabel(preview)
+        pv_cap.setObjectName("tabpreviewcap")
+        pv_cap.setAlignment(Qt.AlignCenter)
+        pv_lay.addWidget(pv_img)
+        pv_lay.addWidget(pv_cap)
+
+        cur = self.tabs.currentIndex()
+        for i in range(self.tabs.count()):
+            scroll = self.tabs.widget(i)
+            c = scroll.widget() if isinstance(scroll, QScrollArea) else None
+            sz_str = ""
+            if isinstance(c, Canvas):
+                sz = c.image_size()
+                sz_str = f"  ({sz.width()}×{sz.height()})"
+            prefix = "✓ " if i == cur else "   "
+            item = QListWidgetItem(f"{prefix}{self.tabs.tabText(i)}{sz_str}")
+            item.setData(Qt.UserRole, i)
+            lst.addItem(item)
+        lst.setCurrentRow(cur)
+
+        w = 250
+        row_h = 30
+        h = min(400, max(60, self.tabs.count() * row_h + 14))
+        popup.resize(w, h)
+
+        btn_br = self._tab_list_btn.mapToGlobal(
+            QPoint(self._tab_list_btn.width(), self._tab_list_btn.height()))
+        scr = QGuiApplication.screenAt(btn_br) or QGuiApplication.primaryScreen()
+        sg = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
+        px = min(max(sg.left() + 4, btn_br.x() - w), sg.right() - w - 4)
+        py = min(btn_br.y() + 2, sg.bottom() - h - 4)
+        popup.move(px, py)
+
+        def _show_preview(item):
+            if item is None:
+                preview.hide()
+                return
+            idx = int(item.data(Qt.UserRole))
+            scroll = self.tabs.widget(idx)
+            c = scroll.widget() if isinstance(scroll, QScrollArea) else None
+            if not isinstance(c, Canvas):
+                preview.hide()
+                return
+            thumb = c.thumbnail_pixmap(280, 190)
+            if thumb.isNull():
+                preview.hide()
+                return
+            pv_img.setPixmap(thumb)
+            sz = c.image_size()
+            created = getattr(c, "_created_at", "")
+            cap = f"{self.tabs.tabText(idx)} · {sz.width()}×{sz.height()}"
+            if created:
+                cap += f" · {created}"
+            pv_cap.setText(cap)
+            preview.adjustSize()
+            # 优先放在列表左侧，左侧空间不足时放到右侧
+            vx = popup.x() - preview.width() - 8
+            if vx < sg.left() + 4:
+                vx = min(popup.x() + popup.width() + 8, sg.right() - preview.width() - 4)
+            vy = min(max(sg.top() + 4, popup.y()), sg.bottom() - preview.height() - 4)
+            preview.move(vx, vy)
+            preview.show()
+
+        def _pick(item):
+            if item is not None:
+                self.tabs.setCurrentIndex(int(item.data(Qt.UserRole)))
+            preview.hide()
+            popup.close()
+
+        lst.itemEntered.connect(_show_preview)
+        lst.itemClicked.connect(_pick)
+        lst.itemActivated.connect(_pick)
+        popup.destroyed.connect(preview.deleteLater)
+        old_hide = popup.hideEvent
+
+        def _on_hide(ev):
+            preview.hide()
+            old_hide(ev)
+
+        popup.hideEvent = _on_hide
+        self._tab_list_popup = popup
+        self._tab_preview_tip = preview
+        popup.show()
+        _show_preview(lst.currentItem())
 
     def _on_tab_changed(self, idx: int):
         canvas = self.canvas
         if canvas is None:
             return
+        canvas.ensure_loaded()
         # 新标签沿用当前工具/颜色/线宽/字号
         canvas.tool = self._shared["tool"]
         canvas.color = QColor(self._shared["color"])
         canvas.pen_width = self._shared["pen_width"]
+        canvas.fill = self._shared["fill"]
+        canvas.mosaic_blur = self._shared["mosaic_blur"]
+        canvas.highlight_rect = self._shared["highlight_rect"]
         canvas.font_size = self._shared["font_size"]
+        if self._shared.get("font_family"):
+            canvas.font_family = self._shared["font_family"]
         canvas.step_diameter = self._shared["step_diameter"]
         canvas.set_float_style(**self._shared.get("float_style", {}))
-        canvas.setCursor(Qt.CrossCursor if canvas.tool != "select" else Qt.ArrowCursor)
+        canvas.set_tool_cursor()
         self.zoom_label.setText(f"{round(canvas.zoom * 100)}%")
         self._refresh_swatch_state()
         self._refresh_actions()
@@ -2711,8 +3667,8 @@ class EditorWindow(QMainWindow):
         canvas = self.canvas
         if canvas is None:
             return
-        self.size_label.setText(
-            f"{canvas.base_pixmap.width()} × {canvas.base_pixmap.height()} px")
+        sz = canvas.image_size()
+        self.size_label.setText(f"{sz.width()} × {sz.height()} px")
 
     # ---------- 工具栏 ----------
     # 工具分组（用细线分隔），让工具轨道有清晰的层级
@@ -2737,8 +3693,8 @@ class EditorWindow(QMainWindow):
         bar.setFrameShape(QFrame.NoFrame)      # 去掉默认立体边框
         v = QVBoxLayout(bar)
         # 左右留 3px：这样"44px 按钮 + 3+3" = 50px，正好塞进"56px 轨道 - 6px 滚动条"
-        v.setContentsMargins(3, 10, 3, 8)
-        v.setSpacing(4)
+        v.setContentsMargins(4, 8, 4, 8)
+        v.setSpacing(2)
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         self.tool_buttons = {}
@@ -2756,8 +3712,8 @@ class EditorWindow(QMainWindow):
                 btn = QToolButton()
                 btn.setObjectName("toolbtn")
                 btn.setIcon(make_tool_icon(tid))
-                btn.setIconSize(QSize(24, 24))
-                btn.setFixedSize(44, 42)
+                btn.setIconSize(QSize(20, 20))
+                btn.setFixedSize(36, 36)
                 btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
                 btn.setToolTip(tr("{} — {}", tr(name), tr(tip)))
                 btn.setCheckable(True)
@@ -2819,121 +3775,97 @@ class EditorWindow(QMainWindow):
         return sep
 
     def _build_topbar(self):
-        """顶栏：**两行有设计的分组**（不是随机换行）。
-
-        第 1 行 = 截图 + 颜色 + 尺寸参数；第 2 行 = 编辑操作 + 输出操作。
-        每行内部用流式布局，窗口过窄时该行内部才会继续折行；
-        所有控件统一高度并垂直居中，保证水平基线对齐。
+        """现代化双层顶栏：
+        - 第一层（操作栏）：高频全局动作（截图 / 撤销重做 / 上下文确认 / 输出操作）
+        - 第二层（属性栏）：单排快速色板 + 按当前工具自动显隐的参数控件
         """
         bar = QWidget()
         bar.setObjectName("topbar")
         bar.setAttribute(Qt.WA_StyledBackground, True)
         outer = QVBoxLayout(bar)
-        outer.setContentsMargins(10, 8, 10, 8)
-        outer.setSpacing(8)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        def row() -> FlowLayout:
-            host = QWidget()
-            fl = FlowLayout(host, margin=0, spacing=10)
-            outer.addWidget(host)
-            return fl
+        # ---------- 第一层：主操作栏 ----------
+        action_host = QWidget()
+        action_host.setObjectName("actionbar")
+        action_host.setAttribute(Qt.WA_StyledBackground, True)
+        a_lay = QHBoxLayout(action_host)
+        a_lay.setContentsMargins(12, 7, 12, 7)
+        a_lay.setSpacing(8)
 
-        # ---------- 第 1 行：截图 / 颜色 / 尺寸 ----------
-        r1 = row()
         btn_shot = QPushButton(tr("截图"))
         btn_shot.setObjectName("primarybtn")
-        btn_shot.setIcon(make_icon("camera"))
-        btn_shot.setIconSize(QSize(17, 17))
+        btn_shot.setIcon(make_icon("camera", off_color="#ffffff", on_color="#ffffff"))
+        btn_shot.setIconSize(QSize(16, 16))
         btn_shot.setFixedHeight(self._CTRL_H)
         btn_shot.setToolTip(tr("截取新区域\n会自动最小化编辑器，截完回到这里新增标签"))
         btn_shot.setCursor(Qt.PointingHandCursor)
         btn_shot.clicked.connect(self.capture_requested)
         self.btn_shot = btn_shot
-        r1.addWidget(btn_shot)
-        r1.addWidget(self._top_sep())
+        a_lay.addWidget(btn_shot)
+        a_lay.addWidget(self._top_sep())
 
-        color_label = QLabel(tr("颜色"))
-        color_label.setAlignment(Qt.AlignVCenter)
-
-        # 当前颜色：拾色器吸到的 / 点色板选的，都会实时反映在这里
-        self.current_color_btn = QPushButton()
-        self.current_color_btn.setObjectName("currentColor")
-        self.current_color_btn.setFixedSize(28, 28)
-        self.current_color_btn.setCursor(Qt.PointingHandCursor)
-        self.current_color_btn.clicked.connect(self._pick_color)
-
-        # 色板拼盘：两行网格（10 列），点一下即设为当前颜色
-        palette_box = QWidget()
-        grid = QGridLayout(palette_box)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(3)
-        self.color_buttons = []
-        for i, hexs in enumerate(PALETTE):
-            b = QPushButton()
-            b.setObjectName("swatch")
-            b.setFixedSize(18, 18)
-            b.setStyleSheet(f"background:{hexs};")
-            b.setToolTip(hexs)
-            b.clicked.connect(lambda checked, c=hexs: self.set_color(QColor(c)))
-            grid.addWidget(b, i // 10, i % 10)
-            self.color_buttons.append(b)
-        more_palette = QPushButton("▾")
-        more_palette.setObjectName("swatchMore")
-        more_palette.setFixedSize(18, 18)
-        more_palette.setToolTip(tr("更多颜色…（基本颜色 + 自定义颜色）"))
-        more_palette.clicked.connect(self._pick_from_palette)
-        grid.addWidget(more_palette, 0, 10)
-        more = QPushButton("…")
-        more.setObjectName("swatchMore")
-        more.setFixedSize(18, 18)
-        more.setToolTip(tr("自定义颜色"))
-        more.clicked.connect(self._pick_color)
-        grid.addWidget(more, 1, 10)
-        grid.setColumnStretch(10, 1)
-        r1.addWidget(self._group(color_label, self.current_color_btn,
-                                 palette_box))
-        self._refresh_swatch_state()
-        r1.addWidget(self._top_sep())
-
-        self.width_spin = SpinBox()
-        self.width_spin.setRange(1, 20)
-        self.width_spin.setValue(self._shared["pen_width"])
-        self.width_spin.setFixedHeight(self._CTRL_H)
-        self.width_spin.setFixedWidth(62)
-        self.width_spin.valueChanged.connect(self._on_width_changed)
-        r1.addWidget(self._labeled(tr("线宽"), self.width_spin))
-
-        self.font_spin = SpinBox()
-        self.font_spin.setRange(10, 96)
-        self.font_spin.setValue(self._shared["font_size"])
-        self.font_spin.setFixedHeight(self._CTRL_H)
-        self.font_spin.setFixedWidth(62)
-        self.font_spin.valueChanged.connect(self._on_font_changed)
-        r1.addWidget(self._labeled(tr("字号"), self.font_spin))
-
-        self.step_spin = SpinBox()
-        self.step_spin.setRange(16, 240)
-        self.step_spin.setSingleStep(2)
-        self.step_spin.setSuffix(" px")
-        self.step_spin.setValue(int(self._shared["step_diameter"]))
-        self.step_spin.setFixedHeight(self._CTRL_H)
-        self.step_spin.setFixedWidth(80)
-        self.step_spin.setToolTip(tr("序号圆的大小\n选中已有序号时可直接调整它的大小"))
-        self.step_spin.valueChanged.connect(self._on_step_size_changed)
-        r1.addWidget(self._labeled(tr("序号"), self.step_spin))
-
-        # ---------- 第 2 行：编辑 / 输出 ----------
-        r2 = row()
         self.act_undo = QAction(tr("撤销"), self)
         self.act_undo.setToolTip(tr("撤销 (Ctrl+Z)"))
         self.act_undo.triggered.connect(lambda: self.canvas and self.canvas.undo())
         self.act_redo = QAction(tr("重做"), self)
         self.act_redo.setToolTip(tr("重做 (Ctrl+Y)"))
         self.act_redo.triggered.connect(lambda: self.canvas and self.canvas.redo())
+
+        undo_btn = self._icon_button("undo", tr("撤销 (Ctrl+Z)"),
+                                     lambda: self.canvas and self.canvas.undo())
+        redo_btn = self._icon_button("redo", tr("重做 (Ctrl+Y)"),
+                                     lambda: self.canvas and self.canvas.redo())
+        self.btn_undo, self.btn_redo = undo_btn, redo_btn
+        a_lay.addWidget(self._group(undo_btn, redo_btn))
+
+        # 上下文确认胶囊（仅在裁剪或浮动粘贴时显示）
         self.act_crop_ok = QAction(tr("应用裁剪"), self)
         self.act_crop_ok.setToolTip(tr("应用裁剪框 (Enter)"))
         self.act_crop_ok.triggered.connect(
             lambda: self.canvas and self.canvas.apply_crop())
+
+        self._ctx_crop_box = QWidget()
+        cc_lay = QHBoxLayout(self._ctx_crop_box)
+        cc_lay.setContentsMargins(4, 0, 0, 0)
+        cc_lay.setSpacing(6)
+        btn_crop_ok = QPushButton(tr("应用裁剪"))
+        btn_crop_ok.setObjectName("ctxok")
+        btn_crop_ok.setFixedHeight(28)
+        btn_crop_ok.setCursor(Qt.PointingHandCursor)
+        btn_crop_ok.clicked.connect(lambda: self.canvas and self.canvas.apply_crop())
+        btn_crop_no = QPushButton(tr("取消"))
+        btn_crop_no.setObjectName("ctxcancel")
+        btn_crop_no.setFixedHeight(28)
+        btn_crop_no.setCursor(Qt.PointingHandCursor)
+        btn_crop_no.clicked.connect(lambda: self.canvas and self.canvas.cancel_crop())
+        cc_lay.addWidget(btn_crop_ok)
+        cc_lay.addWidget(btn_crop_no)
+        self._ctx_crop_box.setVisible(False)
+        a_lay.addWidget(self._ctx_crop_box)
+
+        self._ctx_float_box = QWidget()
+        cf_lay = QHBoxLayout(self._ctx_float_box)
+        cf_lay.setContentsMargins(4, 0, 0, 0)
+        cf_lay.setSpacing(6)
+        btn_fl_ok = QPushButton(tr("固定粘贴的图"))
+        btn_fl_ok.setObjectName("ctxok")
+        btn_fl_ok.setFixedHeight(28)
+        btn_fl_ok.setCursor(Qt.PointingHandCursor)
+        btn_fl_ok.clicked.connect(self.commit_pasted)
+        btn_fl_no = QPushButton(tr("取消粘贴"))
+        btn_fl_no.setObjectName("ctxcancel")
+        btn_fl_no.setFixedHeight(28)
+        btn_fl_no.setCursor(Qt.PointingHandCursor)
+        btn_fl_no.clicked.connect(self.discard_pasted)
+        cf_lay.addWidget(btn_fl_ok)
+        cf_lay.addWidget(btn_fl_no)
+        self._ctx_float_box.setVisible(False)
+        a_lay.addWidget(self._ctx_float_box)
+
+        a_lay.addStretch(1)
+
         act_copy = QAction(tr("复制"), self)
         act_copy.setToolTip(tr("复制到剪贴板 (Ctrl+C)"))
         act_copy.triggered.connect(self.copy_to_clipboard)
@@ -2952,26 +3884,163 @@ class EditorWindow(QMainWindow):
             "单线/双线/虚线/圆角/投影阴影/立体浮雕/边缘渐隐/拍立得白边\n"
             "边框加在图片外面，图会变大；可 Ctrl+Z 撤销"))
         act_border.triggered.connect(self.add_border)
-        act_save = QAction(tr("保存"), self)
-        act_save.setToolTip(tr("保存为文件 (Ctrl+S)"))
-        act_save.triggered.connect(self.save_as)
-        act_close = QAction(tr("关闭"), self)
-        act_close.setToolTip(tr("关闭编辑器 (Esc)"))
-        act_close.triggered.connect(self.close)
 
-        undo_btn = self._icon_button("undo", tr("撤销 (Ctrl+Z)"),
-                                     lambda: self.canvas and self.canvas.undo())
-        redo_btn = self._icon_button("redo", tr("重做 (Ctrl+Y)"),
-                                     lambda: self.canvas and self.canvas.redo())
-        self.btn_undo, self.btn_redo = undo_btn, redo_btn
-        r2.addWidget(self._group(undo_btn, redo_btn))
-        r2.addWidget(self._action_button(self.act_crop_ok))
-        r2.addWidget(self._top_sep())
-        for act in (act_copy, act_pin, act_wm, act_border, act_save,
-                    act_close):
-            r2.addWidget(self._action_button(act))
+        for act in (act_copy, act_pin, act_wm, act_border):
+            a_lay.addWidget(self._action_button(act))
+        a_lay.addWidget(self._top_sep())
+
+        btn_save = QPushButton(tr("保存"))
+        btn_save.setObjectName("savebtn")
+        btn_save.setFixedHeight(self._CTRL_H)
+        btn_save.setToolTip(tr("保存为文件 (Ctrl+S)"))
+        btn_save.setCursor(Qt.PointingHandCursor)
+        btn_save.clicked.connect(self.save_as)
+        a_lay.addWidget(btn_save)
+
+        btn_prefs = QToolButton()
+        btn_prefs.setObjectName("prefsbtn")
+        btn_prefs.setText("⚙")
+        btn_prefs.setFixedSize(self._CTRL_H, self._CTRL_H)
+        btn_prefs.setStyleSheet("padding: 0px; font-size: 15px;")
+        btn_prefs.setToolTip(tr("打开偏好设置 (Ctrl+,)"))
+        btn_prefs.setCursor(Qt.PointingHandCursor)
+        btn_prefs.clicked.connect(self.open_preferences)
+        a_lay.addWidget(btn_prefs)
+        outer.addWidget(action_host)
+
+        # ---------- 第二层：精简上下文属性栏 ----------
+        prop_host = QWidget()
+        prop_host.setObjectName("propbar")
+        prop_host.setAttribute(Qt.WA_StyledBackground, True)
+        p_lay = FlowLayout(prop_host, margin=6, spacing=10)
+        p_lay.setContentsMargins(12, 5, 12, 5)
+
+        color_label = QLabel(tr("颜色"))
+        color_label.setAlignment(Qt.AlignVCenter)
+        self.current_color_btn = QPushButton()
+        self.current_color_btn.setObjectName("currentColor")
+        self.current_color_btn.setFixedSize(22, 22)
+        self.current_color_btn.setCursor(Qt.PointingHandCursor)
+        self.current_color_btn.clicked.connect(self._pick_color)
+
+        # 精简单排 10 个常用圆形色板 + 展开调色盘
+        quick_colors = [
+            PALETTE[0], PALETTE[1], PALETTE[2], PALETTE[3], PALETTE[4],
+            PALETTE[5], PALETTE[6], PALETTE[8], PALETTE[10], PALETTE[16],
+        ]
+        palette_box = QWidget()
+        pgrid = QHBoxLayout(palette_box)
+        pgrid.setContentsMargins(0, 0, 0, 0)
+        pgrid.setSpacing(4)
+        self.color_buttons = []
+        self._quick_palette = quick_colors
+        for hexs in quick_colors:
+            b = QPushButton()
+            b.setObjectName("swatch")
+            b.setFixedSize(18, 18)
+            b.setStyleSheet(f"background:{hexs};")
+            b.setToolTip(hexs)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda checked, c=hexs: self.set_color(QColor(c)))
+            pgrid.addWidget(b)
+            self.color_buttons.append(b)
+        more_palette = QPushButton("▾")
+        more_palette.setObjectName("swatchMore")
+        more_palette.setFixedSize(18, 18)
+        more_palette.setToolTip(tr("更多颜色…（基本颜色 + 自定义颜色）"))
+        more_palette.setCursor(Qt.PointingHandCursor)
+        more_palette.clicked.connect(self._pick_from_palette)
+        pgrid.addWidget(more_palette)
+        more = QPushButton("…")
+        more.setObjectName("swatchMore")
+        more.setFixedSize(18, 18)
+        more.setToolTip(tr("自定义颜色"))
+        more.setCursor(Qt.PointingHandCursor)
+        more.clicked.connect(self._pick_color)
+        pgrid.addWidget(more)
+
+        self._grp_color = self._group(color_label, self.current_color_btn, palette_box)
+        p_lay.addWidget(self._grp_color)
+        self._refresh_swatch_state()
+
+        self.width_spin = SpinBox()
+        self.width_spin.setRange(1, 20)
+        self.width_spin.setValue(self._shared["pen_width"])
+        self.width_spin.setFixedHeight(26)
+        self.width_spin.setFixedWidth(58)
+        self.width_spin.valueChanged.connect(self._on_width_changed)
+        self._grp_width = self._labeled(tr("线宽"), self.width_spin)
+        p_lay.addWidget(self._grp_width)
+
+        self.font_combo = QComboBox()
+        self.font_combo.setFixedHeight(26)
+        self.font_combo.setMaximumWidth(148)
+        self.font_combo.setToolTip(tr("选择文字字体"))
+        self._font_combo_loaded = False
+        self.font_combo.addItem("Microsoft YaHei")
+        self.font_combo.currentTextChanged.connect(self._on_font_family_text_changed)
+        self._grp_font_family = self._labeled(tr("字体"), self.font_combo)
+        p_lay.addWidget(self._grp_font_family)
+
+        self.font_spin = SpinBox()
+        self.font_spin.setRange(10, 96)
+        self.font_spin.setValue(self._shared["font_size"])
+        self.font_spin.setFixedHeight(26)
+        self.font_spin.setFixedWidth(58)
+        self.font_spin.valueChanged.connect(self._on_font_changed)
+        self._grp_font = self._labeled(tr("字号"), self.font_spin)
+        p_lay.addWidget(self._grp_font)
+
+        self.step_spin = SpinBox()
+        self.step_spin.setRange(16, 240)
+        self.step_spin.setSingleStep(2)
+        self.step_spin.setSuffix(" px")
+        self.step_spin.setValue(int(self._shared["step_diameter"]))
+        self.step_spin.setFixedHeight(26)
+        self.step_spin.setFixedWidth(76)
+        self.step_spin.setToolTip(tr("序号圆的大小\n选中已有序号时可直接调整它的大小"))
+        self.step_spin.valueChanged.connect(self._on_step_size_changed)
+        self._grp_step = self._labeled(tr("序号"), self.step_spin)
+        p_lay.addWidget(self._grp_step)
+
+        self.btn_fill = QToolButton()
+        self.btn_fill.setObjectName("filltoggle")
+        self.btn_fill.setText(tr("填充"))
+        self.btn_fill.setToolTip(tr("半透明填充（矩形/椭圆）"))
+        self.btn_fill.setCheckable(True)
+        self.btn_fill.setChecked(self._shared["fill"])
+        self.btn_fill.setFixedHeight(26)
+        self.btn_fill.setCursor(Qt.PointingHandCursor)
+        self.btn_fill.toggled.connect(self._on_fill_changed)
+        p_lay.addWidget(self.btn_fill)
+
+        self.btn_blur = QToolButton()
+        self.btn_blur.setObjectName("filltoggle")
+        self.btn_blur.setText(tr("平滑模糊"))
+        self.btn_blur.setToolTip(tr("切换像素马赛克 / 平滑模糊"))
+        self.btn_blur.setCheckable(True)
+        self.btn_blur.setChecked(self._shared["mosaic_blur"])
+        self.btn_blur.setFixedHeight(26)
+        self.btn_blur.setCursor(Qt.PointingHandCursor)
+        self.btn_blur.toggled.connect(self._on_blur_changed)
+        p_lay.addWidget(self.btn_blur)
+
+        self.btn_hl_rect = QToolButton()
+        self.btn_hl_rect.setObjectName("filltoggle")
+        self.btn_hl_rect.setText(tr("矩形高亮"))
+        self.btn_hl_rect.setToolTip(tr("切换自由涂抹 / 拉框矩形高亮（适合整行整列标亮）"))
+        self.btn_hl_rect.setCheckable(True)
+        self.btn_hl_rect.setChecked(self._shared["highlight_rect"])
+        self.btn_hl_rect.setFixedHeight(26)
+        self.btn_hl_rect.setCursor(Qt.PointingHandCursor)
+        self.btn_hl_rect.toggled.connect(self._on_hl_rect_changed)
+        p_lay.addWidget(self.btn_hl_rect)
+
+        self._prop_bar = prop_host
+        outer.addWidget(prop_host)
 
         self._build_statusbar_zoom()
+        self._sync_context_controls()
         return bar
 
     def _icon_button(self, icon_name: str, tip: str, fn) -> QToolButton:
@@ -2984,12 +4053,6 @@ class EditorWindow(QMainWindow):
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(fn)
         return btn
-        for act in (self.act_undo, self.act_redo, self.act_crop_ok,
-                    act_copy, act_pin, act_wm, act_save, act_close):
-            lay.addWidget(self._action_button(act))
-
-        self._build_statusbar_zoom()
-        return bar
 
     def _build_statusbar_zoom(self):
         """状态栏：左侧当前工具，右侧缩放胶囊。"""
@@ -3053,11 +4116,12 @@ class EditorWindow(QMainWindow):
             a.setShortcut(QKeySequence(seq))
             a.triggered.connect(fn)
             self.addAction(a)
-        # 工具快捷键
+        # 工具快捷键（输入框获焦时不抢按键）
         for key, tid in zip("VRELAPSTHMIC", [t[0] for t in TOOLS]):
             a = QAction(self)
             a.setShortcut(QKeySequence(key))
-            a.triggered.connect(lambda checked, t=tid: self.set_tool(t))
+            a.triggered.connect(
+                lambda checked=False, t=tid: self._trigger_tool_shortcut(t))
             self.addAction(a)
 
     def set_hotkey_hint(self, hotkey: str, fullhotkey: str = ""):
@@ -3071,6 +4135,12 @@ class EditorWindow(QMainWindow):
             tr("截取新区域{}\n会自动最小化编辑器，截完回到这里新增标签", suffix))
 
     # ---------- 行为 ----------
+    def _trigger_tool_shortcut(self, tid: str):
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QPlainTextEdit, QLineEdit)):
+            return
+        self.set_tool(tid)
+
     def set_tool(self, tid: str):
         canvas = self.canvas
         if canvas is not None:
@@ -3078,16 +4148,19 @@ class EditorWindow(QMainWindow):
         if tid != "pick":
             self._prev_tool = tid
         self._shared["tool"] = tid
-        # 应用到所有标签，切换标签时保持一致
+        # 应用到所有标签，仅重绘当前可见画布
+        cur = self.canvas
         for i in range(self.tabs.count()):
             c = self.tabs.widget(i).widget()
             if isinstance(c, Canvas):
                 c.tool = tid
-                c.cancel_crop() if tid != "crop" else None
+                if tid != "crop":
+                    c._crop_rect = None
                 c._selected = None
                 c._hover_pos = None
-                c.set_tool_cursor()            # 抓手工具显示手型
-                c.update()
+                if c is cur:
+                    c.set_tool_cursor()
+                    c.update()
         self.tool_buttons[tid].setChecked(True)
         # 工具条可滚动：用快捷键/取色切回来的工具也要滚进可见区
         try:
@@ -3113,6 +4186,14 @@ class EditorWindow(QMainWindow):
             c = self.tabs.widget(i).widget()
             if isinstance(c, Canvas):
                 c.color = QColor(color)
+        canvas = self.canvas
+        sel = canvas._selected if canvas is not None else None
+        if (canvas is not None and sel is not None and sel in canvas.shapes
+                and not isinstance(sel, (WatermarkShape, MosaicShape))):
+            canvas.push_undo()
+            sel.color = QColor(color)
+            canvas.update()
+            canvas.shapes_changed.emit()
         self._refresh_swatch_state()
 
     def _on_width_changed(self, v: int):
@@ -3121,6 +4202,85 @@ class EditorWindow(QMainWindow):
             c = self.tabs.widget(i).widget()
             if isinstance(c, Canvas):
                 c.pen_width = v
+        canvas = self.canvas
+        sel = canvas._selected if canvas is not None else None
+        if (canvas is not None and sel is not None and sel in canvas.shapes
+                and not isinstance(sel, (TextShape, HighlightShape, WatermarkShape))
+                and int(sel.width) != int(v)):
+            canvas.push_undo()
+            sel.width = max(1, int(v))
+            canvas.update()
+            canvas.shapes_changed.emit()
+
+    def _on_hl_rect_changed(self, on: bool):
+        self._shared["highlight_rect"] = bool(on)
+        for i in range(self.tabs.count()):
+            c = self.tabs.widget(i).widget()
+            if isinstance(c, Canvas):
+                c.highlight_rect = bool(on)
+        self._sync_context_controls()
+
+    def _on_blur_changed(self, on: bool):
+        self._shared["mosaic_blur"] = bool(on)
+        for i in range(self.tabs.count()):
+            c = self.tabs.widget(i).widget()
+            if isinstance(c, Canvas):
+                c.mosaic_blur = bool(on)
+        canvas = self.canvas
+        sel = canvas._selected if canvas is not None else None
+        if (canvas is not None and isinstance(sel, MosaicShape)
+                and sel in canvas.shapes and bool(sel.blur) != bool(on)):
+            canvas.push_undo()
+            sel.blur = bool(on)
+            canvas.update()
+            canvas.shapes_changed.emit()
+
+    def _on_fill_changed(self, on: bool):
+        self._shared["fill"] = bool(on)
+        for i in range(self.tabs.count()):
+            c = self.tabs.widget(i).widget()
+            if isinstance(c, Canvas):
+                c.fill = bool(on)
+        canvas = self.canvas
+        sel = canvas._selected if canvas is not None else None
+        if (canvas is not None and isinstance(sel, RectShape)
+                and sel in canvas.shapes and bool(sel.fill) != bool(on)):
+            canvas.push_undo()
+            sel.fill = bool(on)
+            canvas.update()
+            canvas.shapes_changed.emit()
+
+    def _populate_font_combo(self):
+        self._font_combo_loaded = True
+        from PySide6.QtGui import QFontDatabase
+        fams = QFontDatabase.families()
+        cur = self._shared.get("font_family") or "Microsoft YaHei"
+        self.font_combo.blockSignals(True)
+        self.font_combo.clear()
+        self.font_combo.addItems(fams)
+        idx = self.font_combo.findText(cur)
+        if idx >= 0:
+            self.font_combo.setCurrentIndex(idx)
+        self.font_combo.blockSignals(False)
+
+    def _on_font_family_text_changed(self, fam: str):
+        if fam:
+            self._on_font_family_changed(QFont(fam))
+
+    def _on_font_family_changed(self, font: QFont):
+        fam = font.family()
+        self._shared["font_family"] = fam
+        for i in range(self.tabs.count()):
+            c = self.tabs.widget(i).widget()
+            if isinstance(c, Canvas):
+                c.font_family = fam
+        canvas = self.canvas
+        shape = canvas._selected if canvas is not None else None
+        if isinstance(shape, TextShape) and shape in canvas.shapes and shape.family != fam:
+            canvas.push_undo()
+            shape.family = fam
+            canvas.update()
+            canvas.shapes_changed.emit()
 
     def _on_font_changed(self, v: int):
         """字号：作用于新文字，同时实时调整**选中的文字**（和序号大小一致的手感）。"""
@@ -3153,6 +4313,19 @@ class EditorWindow(QMainWindow):
         """选中序号时把它的实际大小同步到控件上（控件即所见：新序号也用这个值）。"""
         if not hasattr(self, "step_spin"):
             return
+        if isinstance(shape, TextShape):
+            if hasattr(self, "font_spin"):
+                self.font_spin.blockSignals(True)
+                self.font_spin.setValue(max(10, min(96, int(shape.font_size))))
+                self.font_spin.blockSignals(False)
+            if hasattr(self, "font_combo"):
+                if not getattr(self, "_font_combo_loaded", False):
+                    self._populate_font_combo()
+                self.font_combo.blockSignals(True)
+                idx = self.font_combo.findText(shape.family or "Microsoft YaHei")
+                if idx >= 0:
+                    self.font_combo.setCurrentIndex(idx)
+                self.font_combo.blockSignals(False)
         if isinstance(shape, StepShape):
             d = int(round(shape.diameter))
             self.step_spin.blockSignals(True)
@@ -3163,20 +4336,23 @@ class EditorWindow(QMainWindow):
                 c = self.tabs.widget(i).widget()
                 if isinstance(c, Canvas):
                     c.step_diameter = d
+        self._sync_context_controls()
 
     def _refresh_swatch_state(self):
         canvas = self.canvas
         cur = canvas.color.name() if canvas is not None else self._shared["color"].name()
-        for b, hexs in zip(self.color_buttons, PALETTE):
+        palette_src = getattr(self, "_quick_palette", PALETTE)
+        for b, hexs in zip(self.color_buttons, palette_src):
             b.setProperty("selected", QColor(hexs).name() == cur)
             b.style().unpolish(b)
             b.style().polish(b)
         # 当前颜色按钮：背景就是当前色，提示里带上色值
         try:
             name = QColor(self._shared["color"]).name()
+            border_col = current_theme()["border_strong"]
             self.current_color_btn.setStyleSheet(
-                f"background:{name}; border:2px solid #ffffff;"
-                "border-radius:6px;")
+                f"background:{name}; border:2px solid {border_col};"
+                "border-radius:8px;")
             self.current_color_btn.setToolTip(tr("当前颜色") + f"  {name}")
         except Exception:                          # noqa: BLE001
             pass
@@ -3195,8 +4371,9 @@ class EditorWindow(QMainWindow):
 
     def _fit_canvas(self, canvas: Canvas, scroll: QScrollArea):
         """让新标签的图片适配可视区（小图不放大超过 100%）。"""
-        iw = max(1, canvas.base_pixmap.width() / canvas.dpr)
-        ih = max(1, canvas.base_pixmap.height() / canvas.dpr)
+        sz = canvas.image_size()
+        iw = max(1, sz.width() / canvas.dpr)
+        ih = max(1, sz.height() / canvas.dpr)
         vw = scroll.viewport().width()
         vh = scroll.viewport().height()
         if vw > 80 and vh > 80:
@@ -3254,10 +4431,63 @@ class EditorWindow(QMainWindow):
         zy = (scroll.viewport().height() - 24) / ih
         canvas.set_zoom(min(4.0, max(0.1, min(zx, zy))))
 
+    def _sync_context_controls(self):
+        """按当前工具/选中图形动态显示属性栏与上下文按钮，避免满屏无效控件。"""
+        canvas = self.canvas
+        tid = canvas.tool if canvas is not None else self._shared.get("tool", "select")
+        sel = canvas._selected if canvas is not None else None
+        floating = bool(canvas and canvas.has_float())
+
+        if hasattr(self, "_ctx_crop_box"):
+            self._ctx_crop_box.setVisible(tid == "crop" and not floating)
+        if hasattr(self, "_ctx_float_box"):
+            self._ctx_float_box.setVisible(floating)
+
+        show_color = tid in ("rect", "ellipse", "line", "arrow", "pen", "step", "text", "highlight") or (
+            tid == "select" and sel is not None
+        )
+        show_width = tid in ("rect", "ellipse", "line", "arrow", "pen", "step", "highlight", "mosaic") or (
+            tid == "select" and sel is not None and not isinstance(sel, TextShape)
+        )
+        show_font = tid == "text" or (tid == "select" and isinstance(sel, TextShape))
+        show_step = tid == "step" or (tid == "select" and isinstance(sel, StepShape))
+        show_fill = tid in ("rect", "ellipse") or (tid == "select" and isinstance(sel, RectShape))
+        show_blur = tid == "mosaic" or (tid == "select" and isinstance(sel, MosaicShape))
+        show_hl_rect = tid == "highlight"
+        if tid == "highlight" and hasattr(self, "btn_hl_rect") and self.btn_hl_rect.isChecked():
+            show_width = False   # 矩形高亮块无需线宽
+
+        if hasattr(self, "_grp_color"):
+            self._grp_color.setVisible(show_color)
+        if hasattr(self, "_grp_width"):
+            self._grp_width.setVisible(show_width)
+        if show_font and hasattr(self, "font_combo") and not getattr(self, "_font_combo_loaded", False):
+            self._populate_font_combo()
+        if hasattr(self, "_grp_font_family"):
+            self._grp_font_family.setVisible(show_font)
+        if hasattr(self, "_grp_font"):
+            self._grp_font.setVisible(show_font)
+        if hasattr(self, "_grp_step"):
+            self._grp_step.setVisible(show_step)
+        if hasattr(self, "btn_fill"):
+            self.btn_fill.setVisible(show_fill)
+        if hasattr(self, "btn_blur"):
+            self.btn_blur.setVisible(show_blur)
+        if hasattr(self, "btn_hl_rect"):
+            self.btn_hl_rect.setVisible(show_hl_rect)
+        if hasattr(self, "_prop_bar"):
+            self._prop_bar.setVisible(any((show_color, show_width, show_font, show_step, show_fill, show_blur, show_hl_rect)))
+
     def _refresh_actions(self):
         canvas = self.canvas
-        self.act_undo.setEnabled(bool(canvas and canvas._undo_stack))
-        self.act_redo.setEnabled(bool(canvas and canvas._redo_stack))
+        has_undo = bool(canvas and canvas._undo_stack)
+        has_redo = bool(canvas and canvas._redo_stack)
+        self.act_undo.setEnabled(has_undo)
+        self.act_redo.setEnabled(has_redo)
+        if hasattr(self, "btn_undo"):
+            self.btn_undo.setEnabled(has_undo)
+        if hasattr(self, "btn_redo"):
+            self.btn_redo.setEnabled(has_redo)
         self.act_crop_ok.setEnabled(bool(canvas and canvas.tool == "crop"))
         # 浮动粘贴的两个动作只在真的有个浮动图时才可用
         floating = bool(canvas and canvas.has_float())
@@ -3269,6 +4499,7 @@ class EditorWindow(QMainWindow):
         for act in (self.act_front, self.act_back, self.act_up, self.act_down,
                     self.act_dup, self.act_rotate, self.act_rotate0):
             act.setEnabled(has_sel)
+        self._sync_context_controls()
 
     def copy_to_clipboard(self):
         canvas = self.canvas
@@ -3345,6 +4576,42 @@ class EditorWindow(QMainWindow):
                 f"{canvas.base_pixmap.height()} px", 4000)
         return ok
 
+    def quick_save_dir(self) -> Path:
+        try:
+            saved = get_setting("quick_save_dir", "")
+            if saved:
+                return Path(str(saved))
+        except Exception:                          # noqa: BLE001
+            pass
+        pics = Path.home() / "Pictures"
+        return (pics / "PyShot") if pics.is_dir() else (Path.home() / "PyShot")
+
+    def choose_quick_save_dir(self):
+        cur = str(self.quick_save_dir())
+        folder = QFileDialog.getExistingDirectory(self, tr("选择快速保存目录"), cur)
+        if not folder:
+            return
+        try:
+            set_setting("quick_save_dir", folder)
+        except Exception:                          # noqa: BLE001
+            pass
+        self.statusBar().showMessage(tr("快速保存目录已设为：") + folder, 4000)
+
+    def quick_save(self):
+        canvas = self.canvas
+        if canvas is None:
+            return
+        canvas._commit_text()
+        folder = self.quick_save_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        import datetime
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        path = folder / f"PyShot_{stamp}.png"
+        img = canvas.render_result().toImage()
+        img.setDevicePixelRatio(1.0)
+        img.save(str(path), "PNG")
+        self.statusBar().showMessage(tr("已快速保存：") + str(path), 5000)
+
     def save_as(self):
         canvas = self.canvas
         if canvas is None:
@@ -3372,9 +4639,16 @@ class EditorWindow(QMainWindow):
             img.save(path)
         self.statusBar().showMessage(tr("已保存：") + path, 4000)
 
+    def _on_canvas_escape(self):
+        c = self.canvas
+        if c is not None and c.tool != "select":
+            self.set_tool("select")
+            return
+        self.close()
+
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            self.close()
+            self._on_canvas_escape()
             return
         super().keyPressEvent(e)
 
@@ -3388,10 +4662,25 @@ class EditorWindow(QMainWindow):
             e.accept()
             return
         if e.modifiers() & Qt.ControlModifier and self.canvas is not None:
+            canvas = self.canvas
+            scroll = self.scroll
             delta = e.angleDelta().y()
             factor = 1.15 if delta > 0 else 1 / 1.15
-            self.canvas.fit_mode = False           # 手动缩放 → 退出适应模式
-            self.canvas.set_zoom(self.canvas.zoom * factor)
+            old_zoom = canvas.zoom
+            if scroll is not None:
+                vp = scroll.viewport()
+                vp_pos = vp.mapFromGlobal(e.globalPosition().toPoint())
+                c_pos = canvas.mapFromGlobal(e.globalPosition().toPoint())
+                img_x = c_pos.x() / max(1e-6, old_zoom)
+                img_y = c_pos.y() / max(1e-6, old_zoom)
+            canvas.fit_mode = False           # 手动缩放 → 退出适应模式
+            canvas.set_zoom(old_zoom * factor)
+            if scroll is not None:
+                new_zoom = canvas.zoom
+                hbar = scroll.horizontalScrollBar()
+                vbar = scroll.verticalScrollBar()
+                hbar.setValue(int(round(img_x * new_zoom - vp_pos.x())))
+                vbar.setValue(int(round(img_y * new_zoom - vp_pos.y())))
             e.accept()
             return
         super().wheelEvent(e)

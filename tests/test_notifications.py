@@ -50,11 +50,19 @@ core = PyShotApp(app)
 check("构造应用不发通知（避免与就绪提示重复）", len(messages) == 0,
       f"实际 {len(messages)} 条: {[m[0] for m in messages]}")
 
-# 2) notify_ready 只发一条
+# 2) notify_ready：默认静默（偏好设置里可开启），开启后只发一条
+messages.clear()
+core.notify_ready()
+check("默认不弹就绪气泡（偏好设置里可开启）", len(messages) == 0,
+      f"实际 {len(messages)} 条: {[m[0] for m in messages]}")
+
+from i18n import set_setting
+set_setting("notify_on_ready", True)
 messages.clear()
 core.notify_ready()
 check("就绪提示只有一条", len(messages) == 1,
       f"实际 {len(messages)} 条: {[m[0] for m in messages]}")
+set_setting("notify_on_ready", False)
 if messages:
     title, body = messages[0]
     check("就绪提示包含热键", core.hotkey_text in body)

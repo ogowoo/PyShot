@@ -125,9 +125,10 @@ print("顶层:", names)
 check("顶层不含四种滚动方式（已收进子菜单）",
       not any(n in ("自动滚轮", "拖拽滚动条", "按键翻页", "手动滚动")
               for n in names), str(names))
-check("截图三件事在顶部且连续",
-      names[:3] == ["区域截图", "全屏截图", "选择显示器截图"], str(names[:3]))
-check("选择显示器是子菜单", top[2][1] is True)
+check("截图四件事在顶部且连续",
+      names[:4] == ["区域截图", "全屏截图", "活动窗口截图", "选择显示器截图"],
+      str(names[:4]))
+check("选择显示器是子菜单", top[3][1] is True)
 check("滚动长截图是子菜单（标题标注实验性）",
       any(t[1] and t[0].startswith("滚动长截图") for t in top), str(names))
 check("工具项成组（取色/贴图相邻）",

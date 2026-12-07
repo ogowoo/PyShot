@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog,
                                QHBoxLayout, QLabel, QPushButton, QSlider,
                                QSpinBox, QVBoxLayout)
 from i18n import tr
+from style import current_theme
 
 # (值, 显示名, 说明)
 STYLES = [
@@ -478,7 +479,7 @@ class BorderDialog(QDialog):
         root.addWidget(prev)
 
         self.note = QLabel()
-        self.note.setStyleSheet("color:#9aa0ab;")
+        self.note.setStyleSheet(f"color:{current_theme()['text_dim']};")
         root.addWidget(self.note)
 
         # 注意 QDialogButtonBox 一定要给 parent（self）：
@@ -560,7 +561,7 @@ class BorderDialog(QDialog):
     def _update_color_button(self):
         self.color_btn.setStyleSheet(
             f"background:{self._s['color']};"
-            "border:1px solid #3a3e47;border-radius:4px;")
+            f"border:1px solid {current_theme()['border_strong']};border-radius:6px;")
 
     # ---------- 预览 ----------
     def _sample(self) -> QPixmap:

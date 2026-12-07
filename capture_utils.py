@@ -91,6 +91,98 @@ def window_at(x: int, y: int) -> int:
     return int(user32.WindowFromPoint(pt))
 
 
+_dwmapi = getattr(ctypes.windll, "dwmapi", None)
+
+
+def _window_extended_rect(hwnd: int):
+    """取窗口真实可视矩形（物理像素，优先 DWM 去除透明阴影边）。"""
+    from PySide6.QtCore import QRect
+    rect = wt.RECT()
+    if _dwmapi is not None:
+        try:
+            hr = _dwmapi.DwmGetWindowAttribute(
+                wt.HWND(hwnd), wt.DWORD(9),
+                ctypes.byref(rect), ctypes.sizeof(rect))
+            if hr == 0 and rect.right > rect.left and rect.bottom > rect.top:
+                return QRect(rect.left, rect.top,
+                             rect.right - rect.left, rect.bottom - rect.top)
+        except Exception:                          # noqa: BLE001
+            pass
+    if user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rect)):
+        return QRect(rect.left, rect.top,
+                     rect.right - rect.left, rect.bottom - rect.top)
+    return None
+
+
+def _is_window_cloaked(hwnd: int) -> bool:
+    if _dwmapi is None:
+        return False
+    try:
+        cloaked = wt.DWORD(0)
+        hr = _dwmapi.DwmGetWindowAttribute(
+            wt.HWND(hwnd), wt.DWORD(14),
+            ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+        return hr == 0 and bool(cloaked.value)
+    except Exception:                              # noqa: BLE001
+        return False
+
+
+def enumerate_visible_windows() -> list:
+    """按 Z 序返回所有可见桌面窗口的物理像素矩形 [QRect, ...]（先用 GetWindowRect 过滤小/空窗，避免大量 DWM IPC）。"""
+    import os
+    from PySide6.QtCore import QRect
+    out = []
+    my_pid = os.getpid()
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    raw_rect = wt.RECT()
+
+    def _cb(hwnd, _lparam):
+        try:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return True
+            if not user32.GetWindowRect(hwnd, ctypes.byref(raw_rect)):
+                return True
+            if (raw_rect.right - raw_rect.left) < 24 or (raw_rect.bottom - raw_rect.top) < 24:
+                return True
+            pid = wt.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == my_pid:
+                return True
+            if _is_window_cloaked(hwnd):
+                return True
+            r = _window_extended_rect(hwnd)
+            if r is not None and r.width() >= 24 and r.height() >= 24:
+                out.append(r)
+        except Exception:                          # noqa: BLE001
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    except Exception:                              # noqa: BLE001
+        pass
+    return out
+
+
+def foreground_window_rect():
+    """返回当前前台窗口的 (hwnd, 物理像素 QRect)；排除自身进程或无效窗口。"""
+    import os
+    try:
+        hwnd = int(user32.GetForegroundWindow())
+        if not hwnd or not user32.IsWindowVisible(wt.HWND(hwnd)) or user32.IsIconic(wt.HWND(hwnd)):
+            return None, None
+        pid = wt.DWORD(0)
+        user32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return None, None
+        r = _window_extended_rect(hwnd)
+        if r is None or r.width() < 24 or r.height() < 24:
+            return None, None
+        return hwnd, r
+    except Exception:                              # noqa: BLE001
+        return None, None
+
+
 def _hwnd_bitmap(hwnd: int):
     """用 PrintWindow 把窗口画进位图，返回 (hbitmap, memdc, hdc, rect)。"""
     rect = wt.RECT()
@@ -145,6 +237,45 @@ def grab_window_printwindow(hwnd: int) -> QPixmap | None:
     if img is None or img.isNull():
         return None
     return QPixmap.fromImage(img)
+
+
+def grab_rect_gdi(region_physical, dpr: float = 1.0) -> QPixmap | None:
+    """用 GDI BitBlt(SRCCOPY | CAPTUREBLT) 抓取屏幕物理像素矩形。
+
+    带上 CAPTUREBLT 可稳定抓到分层窗口（如 Windows 11 通知中心/日历面板、
+    右键菜单、半透明浮层）。失败返回 None。
+    """
+    w, h = int(region_physical.width()), int(region_physical.height())
+    if w <= 0 or h <= 0:
+        return None
+    hdc_screen = user32.GetDC(None)
+    if not hdc_screen:
+        return None
+    memdc = gdi32.CreateCompatibleDC(hdc_screen)
+    bmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
+    old = gdi32.SelectObject(memdc, bmp)
+    SRCCOPY = 0x00CC0020
+    CAPTUREBLT = 0x40000000
+    ok = gdi32.BitBlt(
+        memdc, 0, 0, w, h, hdc_screen,
+        int(region_physical.x()), int(region_physical.y()),
+        SRCCOPY | CAPTUREBLT,
+    )
+    img = None
+    try:
+        if ok:
+            img = _bitmap_to_image(bmp, memdc, w, h)
+    finally:
+        if old:
+            gdi32.SelectObject(memdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(memdc)
+        user32.ReleaseDC(None, hdc_screen)
+    if img is None or img.isNull():
+        return None
+    pix = QPixmap.fromImage(img)
+    pix.setDevicePixelRatio(dpr)
+    return pix
 
 
 def grab_region_printwindow(region_physical, dpr: float = 1.0) -> QPixmap | None:

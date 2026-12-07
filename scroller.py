@@ -306,20 +306,32 @@ def _best_offset_and_ratio(prev: Frame, cur: Frame, min_overlap: int,
 def _bands(prev: Frame, cur: Frame, strips: int = 6) -> list:
     """按竖直切分，返回**确实在动**的条带 [(byte_start, byte_end), ...]。
 
-    完全静止的条带（标题栏/工具栏/侧边栏/滚动条所在的位置）必须剔除：
-    它们每帧一模一样，会把最佳对齐死死锚在偏移 0，让真正的滚动算不出来。
+    完全静止或仅有极轻微编码噪声（Citrix HDX/RDP 有损压缩）的条带必须剔除：
+    它们每帧几乎不变，会把最佳对齐死死锚在偏移 0，让真正的滚动算不出来。
     """
     W, H = prev.w, prev.h
     sw = max(8, W // strips)
     moving = []
+    row_step = max(1, H // 80)
     for i in range(strips):
         x0 = i * sw
         x1 = W if i == strips - 1 else min(W, x0 + sw)
         if x1 <= x0:
             continue
         b0, b1 = x0 * 3, x1 * 3
-        # 整条带逐行比较（bytes 比较是 C 速度，很快）
         if all(prev.rows[r][b0:b1] == cur.rows[r][b0:b1] for r in range(H)):
+            continue
+        # 容忍有损编码噪声：抽样绿色通道平均绝对差 < 2.5 且无明显变化行，视为静止条带
+        tot = n = 0
+        col_step = max(3, ((b1 - b0) // 24) * 3)
+        for r in range(0, H, row_step):
+            ra, rb = prev.rows[r], cur.rows[r]
+            if ra[b0:b1] == rb[b0:b1]:
+                continue
+            for x in range(b0 + 1, b1, col_step):
+                tot += abs(ra[x] - rb[x])
+                n += 1
+        if n > 0 and (tot / n) < 2.5:
             continue
         moving.append((b0, b1))
     return moving
@@ -1015,6 +1027,18 @@ class ScrollCapture(QObject):
         slow = self.manual or (self.driver is not None
                                and self.driver.mode == "drag")
         if not slow:
+            if self._prev is not None and not frame.isNull():
+                prev_fr = pixmap_to_frame(frame)
+                for wait_ms in (90, 120):
+                    _sleep_ms(wait_ms)
+                    again = self.grab_fn()
+                    if again.isNull():
+                        break
+                    fr = pixmap_to_frame(again)
+                    d = frame_diff(prev_fr, fr)
+                    if d < 3.5:
+                        return again
+                    frame, prev_fr = again, fr
             return frame
         prev_fr = pixmap_to_frame(frame)
         # 判据从 1.0 放宽到 3.0：滚动动画/视频编码噪声下，"几乎逐字节相同"
@@ -1058,7 +1082,7 @@ class ScrollCapture(QObject):
         valid = [r for r in res if r is not None]
         if len(valid) < 2:
             return None
-        if max(valid) > max(6.0, min(valid) * 3.0 + 4.0):
+        if max(valid) > max(15.0, min(valid) * 4.5 + 8.0):
             return ("选区里似乎包含多块独立滚动的区域（例如上方列表 + 下方明细面板），"
                     "它们滚动量不同，拼不到一起。\n"
                     "请只框选其中一个面板（不含固定的明细面板/工具栏）后重试。\n"
@@ -1152,10 +1176,10 @@ class ScrollCapture(QObject):
                     self._bar_call("set_progress", self._frames,
                                           int(self._acc.h / self._dpr))
                     return
-                # 已经拼出明显长图后的个别不可匹配帧（典型是滚到底时滑块抖动），
-                # 不该当成失败丢掉整张图 —— 计数几次就正常收尾。
-                if (self._frames >= 3 and self._acc is not None
-                        and self._acc.h > fr.h * 1.5):
+                # 已经拼出内容后的不可匹配帧（典型是滚到底或远程桌面突发丢帧），
+                # 不该当成失败丢掉整张图 —— 计数后正常收尾保留已拼长图。
+                if (self._frames >= 2 and self._acc is not None
+                        and self._acc.h > fr.h):
                     self._no_progress += 1
                     self._prev = fr
                     self._frames += 1

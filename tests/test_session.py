@@ -78,7 +78,8 @@ check("导出标签内容", len(tabs) == 1 and len(tabs[0]["shapes"]) == 8,
 
 check("保存会话成功", session.save_session(tabs) is True)
 check("缓存目录里确有文件", (session.SESSION_DIR / "session.json").exists())
-check("底图存成 PNG", (session.SESSION_DIR / "tab0.png").exists())
+check("底图存成 PNG", any(p.suffix == ".png"
+                          for p in session.SESSION_DIR.iterdir()))
 check("has_session() 正确", session.has_session() is True)
 
 loaded = session.load_session()
@@ -119,12 +120,14 @@ check("恢复后能继续编辑（导出结果可渲染）",
       win2.canvas.render_result().width() > 0)
 
 # ---------- 3) 只保留最后一次会话 ----------
+old_pngs = {p.name for p in session.SESSION_DIR.glob("*.png")}
 win3 = make_editor()
 session.save_session(win3.session_tabs())
 files = sorted(p.name for p in session.SESSION_DIR.iterdir())
+now_pngs = {p.name for p in session.SESSION_DIR.glob("*.png")}
 check("再次保存后只有一份会话", files.count("session.json") == 1, str(files))
 check("旧标签文件被清掉（没越积越多）",
-      not (session.SESSION_DIR / "tab1.png").exists(), str(files))
+      old_pngs.isdisjoint(now_pngs), str(files))
 check("读回的仍是 1 个标签", len(session.load_session()) == 1)
 
 # ---------- 4) 空内容 → 清掉会话 ----------

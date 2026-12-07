@@ -76,9 +76,11 @@ corners = r1.rotated_corners()
 check("旋转后手柄/选中框跟着转",
       abs(corners[0].x() - r1.bounding_rect().left()) > 1, str(corners[0]))
 
-# 旋转后仍然能点中（命中判定在自身坐标里）
+# 旋转后仍然能点中（命中判定在自身坐标里；空心矩形按边框判定：
+# 90° 后世界坐标的"右边缘"对应自身坐标的"上边缘"，距中心 = 半高 40）
+edge = QPointF(c.x() + 40, c.y())
 check("旋转后还能选中它",
-      r1.contains(r1.world_to_local(c), 6.0), "中心点应在图形内")
+      r1.contains(r1.world_to_local(edge), 6.0), "边缘点应在图形边框上")
 check("旋转后点图形外面不会误选",
       not r1.contains(r1.world_to_local(QPointF(c.x() + 400, c.y())), 6.0))
 

@@ -19,10 +19,15 @@
 import json
 import os
 import shutil
+import threading
+import time as _sess_time
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QImageReader, QPixmap
+
+_session_lock = threading.Lock()
 
 # 缓存目录；跑测试时用 PYSHOT_SESSION_DIR 指到临时目录，绝不碰用户真实数据
 SESSION_DIR = Path(os.environ.get("PYSHOT_SESSION_DIR") or
@@ -95,12 +100,17 @@ def shape_to_dict(shape) -> dict:
         base["fill"] = bool(getattr(shape, "fill", False))
         return base
     if isinstance(shape, HighlightShape):
-        base["rect"] = [shape.rect.x(), shape.rect.y(),
-                        shape.rect.width(), shape.rect.height()]
+        if getattr(shape, "points", None):
+            base["points"] = [pt(p) for p in shape.points]
+        else:
+            base["rect"] = [shape.rect.x(), shape.rect.y(),
+                            shape.rect.width(), shape.rect.height()]
         return base
     if isinstance(shape, MosaicShape):
         base["rect"] = [shape.rect.x(), shape.rect.y(),
                         shape.rect.width(), shape.rect.height()]
+        if getattr(shape, "blur", False):
+            base["blur"] = True
         return base
     if isinstance(shape, ArrowShape):
         base["p1"], base["p2"] = pt(shape.p1), pt(shape.p2)
@@ -118,6 +128,8 @@ def shape_to_dict(shape) -> dict:
         if getattr(shape, "family", ""):
             base["font"] = shape.family
         base["bold"] = bool(getattr(shape, "bold", True))
+        if getattr(shape, "box_width", 0.0) > 0:
+            base["box_width"] = round(float(shape.box_width), 2)
         return base
     if isinstance(shape, StepShape):
         base["center"] = pt(shape.center)
@@ -157,11 +169,15 @@ def shape_from_dict(d: dict):
                                             QRectF(*[float(v) for v in r]),
                                             bool(d.get("fill", False))), d)
         if t == "HighlightShape":
-            return _with_rotation(HighlightShape(color, w,
-                                                 QRectF(*[float(v) for v in d["rect"]])), d)
+            if "points" in d:
+                return _with_rotation(HighlightShape(
+                    color, w, points=[pt(p) for p in d.get("points", [])]), d)
+            return _with_rotation(HighlightShape(
+                color, w, QRectF(*[float(v) for v in d["rect"]])), d)
         if t == "MosaicShape":
-            return _with_rotation(MosaicShape(color, w,
-                                              QRectF(*[float(v) for v in d["rect"]])), d)
+            return _with_rotation(MosaicShape(
+                color, w, QRectF(*[float(v) for v in d["rect"]]),
+                blur=bool(d.get("blur", False))), d)
         if t == "ArrowShape":
             return _with_rotation(ArrowShape(color, w, pt(d["p1"]), pt(d["p2"])), d)
         if t == "LineShape":
@@ -171,7 +187,8 @@ def shape_from_dict(d: dict):
                                            [pt(p) for p in d.get("points", [])]), d)
         if t == "TextShape":
             sh = TextShape(color, w, pt(d["pos"]), d.get("text", ""),
-                           int(d.get("font_size", 20)), d.get("font", ""))
+                           int(d.get("font_size", 20)), d.get("font", ""),
+                           float(d.get("box_width", 0.0) or 0.0))
             sh.bold = bool(d.get("bold", True))
             return _with_rotation(sh, d)
         if t == "StepShape":
@@ -209,87 +226,225 @@ def has_session() -> bool:
     return (SESSION_DIR / "session.json").exists()
 
 
-def save_session(tabs: list) -> bool:
-    """保存会话。tabs: [{title, zoom, pixmap, shapes:[Shape]}, ...]"""
-    tabs = [t for t in tabs if t.get("pixmap") is not None]
-    if not tabs:
-        clear_session()
+def cached_tab_count() -> int:
+    """只读 session.json 返回缓存标签数量（不解码 PNG）。"""
+    with _session_lock:
+        meta_path = SESSION_DIR / "session.json"
+        if not meta_path.exists():
+            return 0
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            return len(meta.get("tabs", []))
+        except Exception:                          # noqa: BLE001
+            return 0
+
+
+def _link_or_copy(src: Path, dst: Path) -> bool:
+    """优先硬链接（零拷贝），跨盘/失败时退回 copy2。"""
+    try:
+        os.link(str(src), str(dst))
         return True
+    except OSError:
+        try:
+            shutil.copy2(str(src), str(dst))
+            return True
+        except Exception:                          # noqa: BLE001
+            return False
+
+
+def save_session_with_paths(tabs: list) -> tuple[bool, dict]:
+    """增量保存会话：未改动的历史截图直接复用磁盘 PNG，不重新编码。
+
+    tabs 每项可提供:
+      - cached_path: 磁盘上已存在的 PNG 路径（优先复用，零编码开销）
+      - image: QImage（线程安全，可在后台线程直接 save）
+      - pixmap: QPixmap（兼容旧调用方）
+      - shapes / serialized_shapes: 标注图形或已序列化列表
+    返回 (ok, {uid: (final_path, rev)})。
+    """
+    valid = [t for t in tabs if (
+        t.get("cached_path") or t.get("image") is not None
+        or t.get("pixmap") is not None
+    )]
+    if not valid:
+        with _session_lock:
+            clear_session()
+        return True, {}
     try:
         SESSION_DIR.mkdir(parents=True, exist_ok=True)
     except Exception:                              # noqa: BLE001
-        return False
+        return False, {}
 
-    # 先写到临时目录再整体替换，避免写到一半崩掉留下坏会话
     tmp = SESSION_DIR.with_name("session.tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    try:
-        tmp.mkdir(parents=True, exist_ok=True)
-        total = 0
-        items = []
-        for i, tab in reversed(list(enumerate(tabs))):
-            pix = tab["pixmap"]
-            name = f"tab{i}.png"
-            path = tmp / name
-            if not pix.save(str(path), "PNG"):
-                continue
-            total += path.stat().st_size
-            if total > MAX_BYTES:
-                path.unlink(missing_ok=True)
-                break
-            shapes = []
-            for sh in tab.get("shapes", []):
-                d = shape_to_dict(sh)
-                if d:
-                    shapes.append(d)
-            items.append({"title": tab.get("title") or f"截图 {i + 1}",
-                          "zoom": float(tab.get("zoom", 1.0)),
-                          "dpr": float(pix.devicePixelRatio() or 1.0),
-                          "file": name,
-                          "shapes": shapes})
-        items.reverse()
-        meta = {'version': 1, 'tabs': items}
-        with open(tmp / "session.json", "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False)
-        # 原子替换
-        _clear_dir()
-        tmp.rename(SESSION_DIR)
-        return True
-    except Exception:                              # noqa: BLE001
+    old_dir = SESSION_DIR.with_name("session.old")
+    with _session_lock:
         shutil.rmtree(tmp, ignore_errors=True)
-        return False
+        shutil.rmtree(old_dir, ignore_errors=True)
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            total = 0
+            items = []
+            saved_map = {}
+            for i, tab in reversed(list(enumerate(valid))):
+                uid = str(tab.get("uid") or "")
+                rev = int(tab.get("rev", 0))
+                name = f"tab_{uid}_{rev}.png" if uid else f"tab{i}.png"
+                path = tmp / name
+
+                cached = tab.get("cached_path")
+                ok = False
+                if cached and Path(cached).exists():
+                    ok = _link_or_copy(Path(cached), path)
+                if not ok:
+                    img = tab.get("image")
+                    pix = tab.get("pixmap")
+                    if img is not None:
+                        ok = bool(img.save(str(path), "PNG"))
+                    elif pix is not None:
+                        ok = bool(pix.save(str(path), "PNG"))
+                if not ok:
+                    continue
+
+                total += path.stat().st_size
+                if total > MAX_BYTES:
+                    path.unlink(missing_ok=True)
+                    break
+
+                if "serialized_shapes" in tab:
+                    shapes = list(tab["serialized_shapes"])
+                else:
+                    shapes = []
+                    for sh in tab.get("shapes", []):
+                        d = shape_to_dict(sh)
+                        if d:
+                            shapes.append(d)
+
+                size = tab.get("size")
+                if not size:
+                    if tab.get("image") is not None:
+                        im = tab["image"]
+                        size = [im.width(), im.height()]
+                    elif tab.get("pixmap") is not None:
+                        px = tab["pixmap"]
+                        size = [px.width(), px.height()]
+
+                dpr = tab.get("dpr")
+                if not dpr and tab.get("pixmap") is not None:
+                    dpr = float(tab["pixmap"].devicePixelRatio() or 1.0)
+
+                entry = {
+                    "title": tab.get("title") or f"截图 {i + 1}",
+                    "zoom": float(tab.get("zoom", 1.0)),
+                    "dpr": float(dpr or 1.0),
+                    "file": name,
+                    "shapes": shapes,
+                    "created_at": str(tab.get("created_at") or ""),
+                }
+                if uid:
+                    entry["uid"] = uid
+                    entry["rev"] = rev
+                    saved_map[uid] = (SESSION_DIR / name, rev)
+                if size:
+                    entry["size"] = [int(size[0]), int(size[1])]
+                items.append(entry)
+
+            items.reverse()
+            meta = {"version": 1, "tabs": items}
+            with open(tmp / "session.json", "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+
+            if SESSION_DIR.exists():
+                SESSION_DIR.rename(old_dir)
+            tmp.rename(SESSION_DIR)
+            shutil.rmtree(old_dir, ignore_errors=True)
+            return True, saved_map
+        except Exception:                          # noqa: BLE001
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not SESSION_DIR.exists() and old_dir.exists():
+                try:
+                    old_dir.rename(SESSION_DIR)
+                except Exception:                  # noqa: BLE001
+                    pass
+            return False, {}
 
 
-def load_session() -> list:
-    meta_path = SESSION_DIR / 'session.json'
-    if not meta_path.exists():
-        return []
-    try:
-        with open(meta_path, encoding='utf-8') as f:
-            meta = json.load(f)
-    except Exception:
-        return []
-    items = list(meta.get('tabs', []))
-    def decode(item):
-        path = SESSION_DIR / str(item.get('file', ''))
-        image = QImage(str(path)) if path.exists() else QImage()
-        return None if image.isNull() else image
-    if len(items) > 1:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
-            images = list(pool.map(decode, items))
-    else:
-        images = [decode(item) for item in items]
-    out = []
-    for item, image in zip(items, images):
-        if image is None:
-            continue
-        pix = QPixmap.fromImage(image)
-        pix.setDevicePixelRatio(float(item.get('dpr') or 1.0))
-        shapes = []
-        for data in item.get('shapes', []):
-            shape = shape_from_dict(data)
-            if shape is not None:
-                shapes.append(shape)
-        out.append({'title': item.get('title') or '截图', 'zoom': float(item.get('zoom', 1.0)), 'pixmap': pix, 'shapes': shapes})
-    return out
+def save_session(tabs: list) -> bool:
+    """保存会话。tabs: [{title, zoom, pixmap, shapes:[Shape]}, ...]"""
+    ok, _ = save_session_with_paths(tabs)
+    return ok
+
+
+def load_session(lazy: bool = False) -> list:
+    with _session_lock:
+        meta_path = SESSION_DIR / "session.json"
+        if not meta_path.exists():
+            return []
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:
+            return []
+        items = list(meta.get("tabs", []))
+        if lazy:
+            out = []
+            for item in items:
+                path = SESSION_DIR / str(item.get("file", ""))
+                if not path.exists():
+                    continue
+                size = item.get("size")
+                if not size or len(size) != 2:
+                    sz = QImageReader(str(path)).size()
+                    if not sz.isValid():
+                        continue
+                    size = [sz.width(), sz.height()]
+                shapes = []
+                for data in item.get("shapes", []):
+                    shape = shape_from_dict(data)
+                    if shape is not None:
+                        shapes.append(shape)
+                out.append({
+                    "title": item.get("title") or "截图",
+                    "zoom": float(item.get("zoom", 1.0)),
+                    "pixmap": None,
+                    "lazy_path": str(path),
+                    "lazy_size": [int(size[0]), int(size[1])],
+                    "lazy_dpr": float(item.get("dpr") or 1.0),
+                    "uid": str(item.get("uid") or ""),
+                    "rev": int(item.get("rev", 0)),
+                    "created_at": str(item.get("created_at") or "") or _sess_time.strftime(
+                        "%Y-%m-%d %H:%M:%S", _sess_time.localtime(path.stat().st_mtime)),
+                    "shapes": shapes,
+                })
+            return out
+
+        def decode(item):
+            path = SESSION_DIR / str(item.get("file", ""))
+            image = QImage(str(path)) if path.exists() else QImage()
+            return None if image.isNull() else image
+
+        if len(items) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+                images = list(pool.map(decode, items))
+        else:
+            images = [decode(item) for item in items]
+        out = []
+        for item, image in zip(items, images):
+            if image is None:
+                continue
+            pix = QPixmap.fromImage(image)
+            pix.setDevicePixelRatio(float(item.get("dpr") or 1.0))
+            shapes = []
+            for data in item.get("shapes", []):
+                shape = shape_from_dict(data)
+                if shape is not None:
+                    shapes.append(shape)
+            out.append({
+                "title": item.get("title") or "截图",
+                "zoom": float(item.get("zoom", 1.0)),
+                "pixmap": pix,
+                "created_at": str(item.get("created_at") or ""),
+                "shapes": shapes,
+            })
+        return out

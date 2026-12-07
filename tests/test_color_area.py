@@ -37,8 +37,8 @@ app.processEvents()
 
 # ---------- 色板拼盘 ----------
 check("色板有 20 色（两行拼盘）", len(PALETTE) == 20, str(len(PALETTE)))
-check("色板按钮数量与色表一致", len(win.color_buttons) == len(PALETTE),
-      f"{len(win.color_buttons)}")
+check("色板按钮数量与快捷色表一致（10 个常用色）",
+      len(win.color_buttons) == 10, f"{len(win.color_buttons)}")
 check("色板颜色都是合法色值",
       all(QColor(h).isValid() for h in PALETTE), str(PALETTE[:4]))
 check("色板没有重复色", len(set(PALETTE)) == len(PALETTE))

@@ -42,7 +42,8 @@ from version import APP_VERSION
 from pinboard import PinWindow
 from scroller import ScrollCapture, ScrollDriver
 from snipper import SnipperOverlay, grab_screen, grab_virtual_desktop
-from style import apply_font, apply_theme, make_menu_icon
+from style import (THEMES, apply_font, apply_theme, current_theme_id,
+                   make_menu_icon)
 from i18n import (AUTO, LANGUAGES, get_setting, language_name, saved_language,
                   set_language, set_setting, system_language, tr)
 
@@ -88,15 +89,22 @@ DEFAULT_HOTKEYS = ["ctrl+printscreen", "ctrl+shift+x", "ctrl+shift+f9",
 # 全屏截图热键（截"鼠标所在的那块显示器"），与区域截图分开注册、互不干扰
 FULLSCREEN_HOTKEYS = ["ctrl+shift+printscreen", "ctrl+shift+f10",
                       "ctrl+alt+f10", "ctrl+alt+f"]
+ACTIVE_WINDOW_HOTKEYS = ["ctrl+shift+f11", "ctrl+alt+w"]
 
 # 托盘「截图热键」子菜单里可选的组合：PrtSc 族与不含 Alt 的排前面。
-# 两组列表**刻意不重叠**：同一个组合只能绑一个动作，菜单里点混了会互相打架。
+# 三组列表**刻意不重叠**：同一个组合只能绑一个动作，菜单里点混了会互相打架。
 HOTKEY_CHOICES = ["ctrl+printscreen", "ctrl+shift+x", "ctrl+shift+f9",
                   "ctrl+shift+s", "ctrl+alt+x", "ctrl+alt+f9"]
 
 # 全屏截图的可选组合（与区域那组不重叠）
 FULLSCREEN_CHOICES = ["ctrl+shift+printscreen", "ctrl+alt+printscreen",
                       "ctrl+shift+f10", "ctrl+shift+f7", "ctrl+alt+f10"]
+
+# 活动窗口截图的可选组合（与前两组不重叠）
+ACTIVE_WINDOW_CHOICES = ["ctrl+shift+f11", "ctrl+shift+w",
+                         "ctrl+alt+w", "ctrl+alt+f11"]
+
+HOTKEY_DISABLED = "none"
 
 # 已知会被"抢"的常用软件快捷键：只用来**提示**（注册照样成功，属于静默抢占）
 KNOWN_CONFLICTS = {
@@ -108,9 +116,10 @@ KNOWN_CONFLICTS = {
     "ctrl+alt+a": "QQ 截图",
 }
 
-# 热键设置键（存用户选的组合；空 = 用内置候选表）。区域与全屏各自独立
+# 热键设置键（存用户选的组合；空 = 用内置候选表；"none" = 禁用）。三组各自独立
 HOTKEY_SETTING = "capture_hotkey"
 HOTKEY_SETTING_FULL = "capture_hotkey_full"
+HOTKEY_SETTING_WIN = "capture_hotkey_win"
 
 _VK_NAMES = {
     "printscreen": 0x2C, "prtsc": 0x2C, "insert": 0x2D, "delete": 0x2E,
@@ -167,10 +176,13 @@ def parse_hotkey(spec: str):
 
 
 def saved_hotkey(which: str = "region") -> str:
-    """用户在托盘「截图热键」里选的组合（空 = 没选过，用内置候选表）。"""
+    """用户在托盘「截图热键」里选的组合（空 = 没选过，用内置候选表；'none' = 禁用）。"""
     try:
         from i18n import get_setting
-        key = HOTKEY_SETTING_FULL if which == "full" else HOTKEY_SETTING
+        key = {
+            "full": HOTKEY_SETTING_FULL,
+            "win": HOTKEY_SETTING_WIN,
+        }.get(which, HOTKEY_SETTING)
         return str(get_setting(key, "") or "").strip().lower()
     except Exception:                              # noqa: BLE001
         return ""
@@ -374,6 +386,24 @@ class SelfUpdateThread(QThread):
             self.done.emit(False, repr(exc), self._mode)
 
 
+class SessionSaveThread(QThread):
+    """后台线程执行增量会话写盘与新图 PNG 编码，不阻塞截图与界面响应。"""
+
+    done = Signal(bool, dict)
+
+    def __init__(self, tabs: list, parent=None):
+        super().__init__(parent)
+        self._tabs = tabs
+
+    def run(self):
+        try:
+            from session import save_session_with_paths
+            ok, saved_map = save_session_with_paths(self._tabs)
+            self.done.emit(ok, saved_map)
+        except Exception:                          # noqa: BLE001
+            self.done.emit(False, {})
+
+
 class PyShotApp(QObject):
     def __init__(self, app: QApplication):
         super().__init__()
@@ -416,31 +446,47 @@ class PyShotApp(QObject):
 
     # ---------- 全局热键 ----------
     def _init_hotkey(self):
-        """注册两组全局热键：区域截图 + 全屏截图（各自挑第一个没被占用的组合）。
+        """注册三组全局热键：区域截图 + 全屏截图 + 活动窗口截图（均可自定义或禁用）。
 
         优先级：用户选的组合（设置里）> PYSHOT_HOTKEY 环境变量 > 内置候选表。
         """
         env_spec = os.environ.get("PYSHOT_HOTKEY")
         chosen = saved_hotkey("region")
-        if chosen:
-            region_cands = [chosen] + [c for c in DEFAULT_HOTKEYS
-                                       if c != chosen]
+        if chosen == HOTKEY_DISABLED:
+            region_cands = []
+        elif chosen:
+            region_cands = [chosen] + [c for c in DEFAULT_HOTKEYS if c != chosen]
         elif env_spec:
             region_cands = [env_spec]
         else:
             region_cands = DEFAULT_HOTKEYS
+
         chosen_full = saved_hotkey("full")
-        full_cands = ([chosen_full] + [c for c in FULLSCREEN_HOTKEYS
-                                       if c != chosen_full]
-                      if chosen_full else FULLSCREEN_HOTKEYS)
-        self._region_hotkeys = register_global_hotkeys(region_cands, 0)
-        self._full_hotkeys = register_global_hotkeys(full_cands, 100)
-        self._hotkeys = {**self._region_hotkeys, **self._full_hotkeys}
+        if chosen_full == HOTKEY_DISABLED:
+            full_cands = []
+        elif chosen_full:
+            full_cands = [chosen_full] + [c for c in FULLSCREEN_HOTKEYS if c != chosen_full]
+        else:
+            full_cands = FULLSCREEN_HOTKEYS
+
+        chosen_win = saved_hotkey("win")
+        if chosen_win == HOTKEY_DISABLED:
+            win_cands = []
+        elif chosen_win:
+            win_cands = [chosen_win] + [c for c in ACTIVE_WINDOW_HOTKEYS if c != chosen_win]
+        else:
+            win_cands = ACTIVE_WINDOW_HOTKEYS
+
+        self._region_hotkeys = register_global_hotkeys(region_cands, 0) if region_cands else {}
+        self._full_hotkeys = register_global_hotkeys(full_cands, 100) if full_cands else {}
+        self._win_hotkeys = register_global_hotkeys(win_cands, 200) if win_cands else {}
+        self._hotkeys = {**self._region_hotkeys, **self._full_hotkeys, **self._win_hotkeys}
         self._hotkey_ok = bool(self._hotkeys)
         self.hotkey_text = next(iter(self._region_hotkeys.values()), "")
         self.full_hotkey_text = next(iter(self._full_hotkeys.values()), "")
-        # 用户选的组合注册失败（被占用）时要说一声，别默默换一个
-        if chosen and chosen.replace(" ", "").lower() != \
+        self.win_hotkey_text = next(iter(self._win_hotkeys.values()), "")
+
+        if chosen and chosen != HOTKEY_DISABLED and chosen.replace(" ", "").lower() != \
                 (self.hotkey_text or "").replace(" ", "").lower():
             print(tr("[PyShot] 所选热键注册失败（可能被占用），已改用 {}",
                      self.hotkey_text))
@@ -450,6 +496,8 @@ class PyShotApp(QObject):
             self._hotkey_actions[hid] = "region"
         for hid in self._full_hotkeys:
             self._hotkey_actions[hid] = "fullscreen"
+        for hid in self._win_hotkeys:
+            self._hotkey_actions[hid] = "window"
         if self._hotkey_ok:
             self._filter = HotkeyFilter(self._hotkeys.keys(), self._on_hotkey)
             self.app.installNativeEventFilter(self._filter)
@@ -458,35 +506,69 @@ class PyShotApp(QObject):
                 parts.append(tr("区域 {}", self.hotkey_text))
             if self.full_hotkey_text:
                 parts.append(tr("全屏 {}", self.full_hotkey_text))
+            if self.win_hotkey_text:
+                parts.append(tr("活动窗口 {}", self.win_hotkey_text))
             print(tr("[PyShot] 全局热键已注册：{}", "、".join(parts)))
         else:
             print(tr("[PyShot] 热键注册失败，已尝试：{}",
                      "、".join(region_cands)))
 
+    def _hotkey_group_meta(self, which: str) -> dict:
+        """三组热键（region / full / win）的统一配置表。"""
+        return {
+            "region": {
+                "attr": "_region_hotkeys", "setting": HOTKEY_SETTING,
+                "cands": DEFAULT_HOTKEYS, "choices": HOTKEY_CHOICES,
+                "offset": 0, "action": "region", "label": "区域截图",
+                "title": "自定义截图热键", "text": getattr(self, "hotkey_text", ""),
+            },
+            "full": {
+                "attr": "_full_hotkeys", "setting": HOTKEY_SETTING_FULL,
+                "cands": FULLSCREEN_HOTKEYS, "choices": FULLSCREEN_CHOICES,
+                "offset": 100, "action": "fullscreen", "label": "全屏截图",
+                "title": "自定义全屏截图热键", "text": getattr(self, "full_hotkey_text", ""),
+            },
+            "win": {
+                "attr": "_win_hotkeys", "setting": HOTKEY_SETTING_WIN,
+                "cands": ACTIVE_WINDOW_HOTKEYS, "choices": ACTIVE_WINDOW_CHOICES,
+                "offset": 200, "action": "window", "label": "活动窗口截图",
+                "title": "自定义活动窗口截图热键", "text": getattr(self, "win_hotkey_text", ""),
+            },
+        }[which]
+
+    def _other_hotkey_owners(self, which: str) -> list:
+        out = []
+        for k in ("region", "full", "win"):
+            if k == which:
+                continue
+            m = self._hotkey_group_meta(k)
+            if m["text"]:
+                out.append((tr(m["label"]), m["text"]))
+        return out
+
     def custom_hotkey(self, which: str = "region"):
         """托盘「截图热键 → … → 自定义…」：自己按组合键，当场检测冲突。"""
         from hotkeyui import HotkeyDialog
-        full = (which == "full")
-        other_text = self.hotkey_text if full else self.full_hotkey_text
-        choices = FULLSCREEN_CHOICES if full else HOTKEY_CHOICES
+        meta = self._hotkey_group_meta(which)
+        others = self._other_hotkey_owners(which)
 
         def check(spec, _probe=True):
             info = check_hotkey(spec)
-            # 两组不能撞车
-            if info["ok"] and other_text and \
-                    info["name"].lower() == other_text.lower():
-                info["warnings"].append(
-                    tr("{} 已经是{}的热键了，一组动作只能用一个键",
-                       other_text, tr("区域截图") if full else tr("全屏截图")))
-                info["level"] = "bad"
+            if info["ok"]:
+                for owner, other_text in others:
+                    if info["name"].lower() == other_text.lower():
+                        info["warnings"].append(
+                            tr("{} 已经是{}的热键了，一组动作只能用一个键",
+                               other_text, owner))
+                        info["level"] = "bad"
+                        break
             return info
 
+        cur_saved = saved_hotkey(which)
+        initial = ("" if cur_saved == HOTKEY_DISABLED else cur_saved) or meta["text"]
         dlg = HotkeyDialog(
             self.editors[-1] if self.editors else None,
-            saved_hotkey(which) or (self.full_hotkey_text if full
-                                    else self.hotkey_text),
-            check, choices,
-            title=(tr("自定义全屏截图热键") if full else tr("自定义截图热键")))
+            initial, check, meta["choices"], title=tr(meta["title"]))
         if dlg.exec() != QDialog.Accepted:
             return
         spec = dlg.chosen_spec()
@@ -510,33 +592,26 @@ class PyShotApp(QObject):
 
     def set_hotkey(self, spec: str, which: str = "region",
                    quiet: bool = False) -> bool:
-        """换区域 / 全屏截图热键：**立即生效**，并记进设置。
-
-        which = "region"（选区截图）或 "full"（全屏截图）。
-        为什么要能换：带 Alt 的组合会触发 Windows 的"菜单键"行为，右键菜单/
-        下拉框会在按下 Alt 的瞬间消失；而像 Ctrl+Shift+F 这种又会抢走 Outlook
-        的快捷键 —— 用户得能自己挑。
-        """
+        """换区域 / 全屏 / 活动窗口截图热键（支持自定义、自动或禁用）：**立即生效**。"""
         from i18n import set_setting
-        full = (which == "full")
-        attr = "_full_hotkeys" if full else "_region_hotkeys"
-        setting = HOTKEY_SETTING_FULL if full else HOTKEY_SETTING
-        cands = FULLSCREEN_HOTKEYS if full else DEFAULT_HOTKEYS
-        other_text = (self.hotkey_text if full else self.full_hotkey_text)
+        meta = self._hotkey_group_meta(which)
+        attr = meta["attr"]
+        setting = meta["setting"]
+        cands = meta["cands"]
+        offset = meta["offset"]
+        action = meta["action"]
         spec = (spec or "").strip().lower()
 
-        # 两组不能撞车：同一个组合没法注册两次
-        parsed_new = parse_hotkey(spec) if spec else None
-        if parsed_new and other_text and \
-                parsed_new[2].lower() == other_text.strip().lower():
-            # 提示里说的是"占着这个键的是哪一组"：设全屏时占着的是区域，
-            # 反之亦然（这里搞反过一次）
-            owner = tr("区域截图") if full else tr("全屏截图")
-            self._notify(
-                tr("截图热键"),
-                tr("{} 已经是{}的热键了，换一个组合（一个键只能绑一个动作）",
-                   other_text, owner))
-            return False
+        if spec != HOTKEY_DISABLED:
+            parsed_new = parse_hotkey(spec) if spec else None
+            if parsed_new:
+                for owner, other_text in self._other_hotkey_owners(which):
+                    if parsed_new[2].lower() == other_text.strip().lower():
+                        self._notify(
+                            tr("截图热键"),
+                            tr("{} 已经是{}的热键了，换一个组合（一个键只能绑一个动作）",
+                               other_text, owner))
+                        return False
 
         try:
             user32 = ctypes.windll.user32
@@ -548,25 +623,29 @@ class PyShotApp(QObject):
         except Exception:                          # noqa: BLE001
             pass
 
-        if parse_hotkey(spec) is None:
-            spec = ""                              # 空/非法 = 回到候选表自动挑
+        if spec == HOTKEY_DISABLED:
+            new = {}
+        else:
+            if parse_hotkey(spec) is None:
+                spec = ""                          # 空/非法 = 回到候选表自动挑
+            new = register_global_hotkeys([spec] if spec else cands, offset)
+            if not new and spec:
+                new = register_global_hotkeys(cands, offset)
         set_setting(setting, spec)
-        new = register_global_hotkeys([spec] if spec else cands,
-                                     0 if not full else 100)
-        if not new and spec:
-            # 新键被占用：退回候选表，别让用户连截图键都没了
-            new = register_global_hotkeys(cands, 0 if not full else 100)
         setattr(self, attr, new)
-        self._hotkeys = {**getattr(self, "_region_hotkeys", {}),
-                         **getattr(self, "_full_hotkeys", {})}
+        self._hotkeys = {
+            **getattr(self, "_region_hotkeys", {}),
+            **getattr(self, "_full_hotkeys", {}),
+            **getattr(self, "_win_hotkeys", {}),
+        }
         self._hotkey_ok = bool(self._hotkeys)
-        # 显示名取 values()（dict 的 key 是热键 id，别取成 id 了 —— 踩过）
         self.hotkey_text = next(
             iter((getattr(self, "_region_hotkeys", {}) or {}).values()), "")
         self.full_hotkey_text = next(
             iter((getattr(self, "_full_hotkeys", {}) or {}).values()), "")
-        # id → 动作 与原生事件过滤器都要重装
-        action = "fullscreen" if full else "region"
+        self.win_hotkey_text = next(
+            iter((getattr(self, "_win_hotkeys", {}) or {}).values()), "")
+
         for hid in list(getattr(self, "_hotkey_actions", {})):
             if self._hotkey_actions[hid] == action:
                 del self._hotkey_actions[hid]
@@ -580,9 +659,8 @@ class PyShotApp(QObject):
         if self._hotkey_ok:
             self._filter = HotkeyFilter(self._hotkeys.keys(), self._on_hotkey)
             self.app.installNativeEventFilter(self._filter)
-        self._cap_log("热键已更换", action, spec or "auto", "->",
-                      self.full_hotkey_text if full else self.hotkey_text)
-        # 菜单勾选（两组各自的勾选项） + 编辑器里的提示同步
+        now = self._hotkey_group_meta(which)["text"]
+        self._cap_log("热键已更换", action, spec or "auto", "->", now or "disabled")
         for which_i, spec_i, act in getattr(self, "_hotkey_actions_ui", []):
             if which_i == which:
                 act.setChecked(spec_i == spec)
@@ -592,17 +670,18 @@ class PyShotApp(QObject):
             except Exception:                      # noqa: BLE001
                 pass
         if not quiet:
-            now = self.full_hotkey_text if full else self.hotkey_text
-            tip = (tr("截右键菜单请用不带 Alt 的键（Alt 会让菜单消失）")
-                   if not full else
-                   tr("全屏截图热键同样可以用「自定义…」自己按一个"))
-            self._notify(tr("截图热键"),
-                         tr("{} 已改为 {}（立即生效）",
-                            tr("全屏截图") if full else tr("区域截图"), now)
-                         + "\n" + tip)
-        # 菜单文案 / 托盘提示 / 子菜单标题都要跟着变（用户反馈过：只换键不换文案）
+            if spec == HOTKEY_DISABLED:
+                self._notify(tr("截图热键"),
+                             tr("{} 已禁用（不注册全局热键）", tr(meta["label"])))
+            else:
+                tip = (tr("截右键菜单请用不带 Alt 的键（Alt 会让菜单消失）")
+                       if which == "region" else
+                       tr("全屏截图热键同样可以用「自定义…」自己按一个"))
+                self._notify(tr("截图热键"),
+                             tr("{} 已改为 {}（立即生效）",
+                                tr(meta["label"]), now) + "\n" + tip)
         self._refresh_hotkey_texts()
-        return bool(new)
+        return True if spec == HOTKEY_DISABLED else bool(new)
 
     # ---------- 托盘 ----------
     def _init_tray(self):
@@ -637,6 +716,12 @@ class PyShotApp(QObject):
         act_full.triggered.connect(lambda: self._deferred(self.capture_fullscreen))
         menu.addAction(act_full)
         self.act_full = act_full
+
+        act_win = QAction(make_menu_icon("window"), tr("活动窗口截图"), self.app)
+        act_win.setToolTip(tr("截取当前最前面的窗口"))
+        act_win.triggered.connect(lambda: self._deferred(self.capture_active_window))
+        menu.addAction(act_win)
+        self.act_win = act_win
 
         # 选择显示器（含"所有显示器拼一张"）：弹出时按当前屏幕列表重建
         self.menu_screens = QMenu(tr("选择显示器截图"), menu)
@@ -741,10 +826,11 @@ class PyShotApp(QObject):
                  HOTKEY_CHOICES),
                 ("full", tr("全屏截图"),
                  tr("按这个键截鼠标所在的那块显示器"),
-                 FULLSCREEN_CHOICES)):
+                 FULLSCREEN_CHOICES),
+                ("win", tr("活动窗口截图"),
+                 tr("按这个键截当前最前面的窗口"),
+                 ACTIVE_WINDOW_CHOICES)):
             cur = saved_hotkey(which)
-            cur_text = (self.full_hotkey_text if which == "full"
-                        else self.hotkey_text)
             # 标题里带上"当前生效的键"，不用点进去猜（换键后由
             # _refresh_hotkey_texts 统一刷新）
             sub = menu_hot.addMenu(title)
@@ -781,6 +867,13 @@ class PyShotApp(QObject):
                 lambda checked=False, w=which: self.set_hotkey("", w))
             sub.addAction(act_auto)
             self._hotkey_actions_ui.append((which, "", act_auto))
+            act_off = QAction(tr("禁用（不注册全局热键）"), sub)
+            act_off.setCheckable(True)
+            act_off.setChecked(cur == HOTKEY_DISABLED)
+            act_off.triggered.connect(
+                lambda checked=False, w=which: self.set_hotkey(HOTKEY_DISABLED, w))
+            sub.addAction(act_off)
+            self._hotkey_actions_ui.append((which, HOTKEY_DISABLED, act_off))
         menu.addMenu(menu_hot)
 
         menu.addSeparator()
@@ -825,7 +918,12 @@ class PyShotApp(QObject):
 
         menu.addSeparator()
 
-        # ---------- 语言 ----------
+        # ---------- 主题与语言 ----------
+        self.menu_theme = QMenu(tr("界面主题"), menu)
+        self.menu_theme.setIcon(make_menu_icon("window"))
+        self.menu_theme.aboutToShow.connect(self._rebuild_theme_menu)
+        menu.addMenu(self.menu_theme)
+
         self.menu_lang = QMenu(tr("语言"), menu)
         self.menu_lang.setIcon(make_menu_icon("globe"))
         self.menu_lang.aboutToShow.connect(self._rebuild_language_menu)
@@ -866,12 +964,22 @@ class PyShotApp(QObject):
                 act.setText(tr("全屏截图")
                             + (f"\t{self.full_hotkey_text}"
                                if self.full_hotkey_text else ""))
+            act = getattr(self, "act_win", None)
+            if act is not None:
+                whk = getattr(self, "win_hotkey_text", "")
+                act.setText(tr("活动窗口截图") + (f"\t{whk}" if whk else ""))
             # 子菜单标题里的"当前生效的键"
             for which, sub in (getattr(self, "_hotkey_submenus", {}) or {}).items():
-                base = (tr("区域截图（选区）") if which == "region"
-                        else tr("全屏截图"))
-                now = (self.full_hotkey_text if which == "full"
-                       else self.hotkey_text)
+                base = {
+                    "region": tr("区域截图（选区）"),
+                    "full": tr("全屏截图"),
+                    "win": tr("活动窗口截图"),
+                }.get(which, tr("截图热键"))
+                now = {
+                    "region": self.hotkey_text,
+                    "full": self.full_hotkey_text,
+                    "win": getattr(self, "win_hotkey_text", ""),
+                }.get(which, "")
                 sub.setTitle(f"{base} — {now}" if now else base)
             tray = getattr(self, "tray", None)
             if tray is not None:
@@ -905,14 +1013,19 @@ class PyShotApp(QObject):
                 self._deferred(self._cancel_capture, delay=10)
                 return
         if action == "fullscreen":
-            self._deferred(self.capture_fullscreen, delay=30)
+            self._deferred(self.capture_fullscreen, delay=0)
+        elif action == "window":
+            self._deferred(self.capture_active_window, delay=0)
         else:
             self._deferred(self.capture_region, delay=30)
 
     def shutdown(self):
-        # 退出前把编辑器里的截图存进会话缓存（用户不需要手动保存）
+        # 退出前等待后台写盘完成，并把最新修改同步存进会话缓存
         try:
-            self.save_session_now()
+            t = getattr(self, "_session_thread", None)
+            if t is not None and t.isRunning():
+                t.wait(3000)
+            self.save_session_now(async_write=False)
         except Exception:                          # noqa: BLE001
             pass
         if getattr(self, "_hotkeys", None):
@@ -968,12 +1081,14 @@ class PyShotApp(QObject):
         self._scroll_mode = scroll_mode      # None / "wheel" / "drag" / "key" / "manual"
         overlays = self._ensure_overlays()
         self.snipper = overlays[0]           # 代表整个会话（哪个屏先按就用哪个屏）
+        from diag import enabled
         for ov in overlays:
             ov.start(mode)
-            try:
-                self._cap_log("遮罩已显示；", ov.bg_report())
-            except Exception:                      # noqa: BLE001
-                pass
+            if enabled():
+                try:
+                    self._cap_log("遮罩已显示；", ov.bg_report())
+                except Exception:                  # noqa: BLE001
+                    pass
             if mode == "point" and point_region is not None:
                 # 选区挖空后可穿透点击（能真的点到应用里的滚动条）
                 ov.set_point_hole(point_region)
@@ -1001,7 +1116,31 @@ class PyShotApp(QObject):
         except Exception:                          # noqa: BLE001
             QTimer.singleShot(delay, fn)
 
-    # ---------- 语言 ----------
+    # ---------- 主题与语言 ----------
+    def _rebuild_theme_menu(self):
+        self.menu_theme.clear()
+        cur = current_theme_id()
+        for tid, info in THEMES.items():
+            act = QAction(tr(info["name"]), self.menu_theme)
+            act.setCheckable(True)
+            act.setChecked(cur == tid)
+            act.triggered.connect(
+                lambda checked=False, k=tid: self._switch_theme(k))
+            self.menu_theme.addAction(act)
+
+    def _switch_theme(self, theme_id: str):
+        apply_theme(self.app, theme_id)
+        try:
+            self._build_tray_menu()
+        except Exception:                          # noqa: BLE001
+            pass
+        for ed in list(getattr(self, "editors", [])):
+            try:
+                ed.refresh_theme()
+            except Exception:                      # noqa: BLE001
+                pass
+        self._notify(tr("界面主题已切换"), tr(THEMES[current_theme_id()]["name"]))
+
     def _rebuild_language_menu(self):
         """重建语言子菜单（勾选当前语言；含"跟随系统"）。"""
         self.menu_lang.clear()
@@ -1172,19 +1311,15 @@ class PyShotApp(QObject):
         return self._overlays
 
     def _warmup(self):
-        """启动预热：把冷启动的一次性开销（首次排版 + 首次建编辑器 + 首次抓屏）提前付掉。
-
-        注意：这段跑在**主线程**，日志里会显示为一段空白 —— 所以它被安排在
-        托盘/热键就绪之后（见 main() 里的 schedule_boot），
-        用户不会因为它在启动时按不动热键。
-        """
+        """启动轻量预热：仅预热抓屏引擎与遮罩 DWM 合成（~25ms），不阻塞启动就绪。"""
         import time
         t0 = time.perf_counter()
         self._cap_log("预热·开始")
-        self._warm_ui()
         try:
             t1 = time.perf_counter()
-            grab_virtual_desktop()
+            pri = QGuiApplication.primaryScreen()
+            if pri is not None:
+                pri.grabWindow(0, 0, 0, 1, 1)
             self._cap_log("预热·首次抓屏", f"耗时 {(time.perf_counter()-t1)*1000:.0f} ms")
             t2 = time.perf_counter()
             overlays = self._ensure_overlays()
@@ -1196,7 +1331,7 @@ class PyShotApp(QObject):
                 self._cap_log("预热·单屏上屏",
                               f"{ov.screen.name()} 耗时 {(time.perf_counter()-t3)*1000:.0f} ms")
         except Exception:                          # noqa: BLE001
-            pass                               # 预热失败不影响正常使用
+            pass
         self._cap_log("预热·结束", f"总耗时 {(time.perf_counter()-t0)*1000:.0f} ms")
 
     def _warm_ui(self):
@@ -1227,27 +1362,28 @@ class PyShotApp(QObject):
             pass
         self._cap_log("预热·字体排版",
                       f"耗时 {(time.perf_counter()-t_f)*1000:.0f} ms（一次性）")
-        t_e = time.perf_counter()
-        try:
-            dummy = EditorWindow()
-            pix = QPixmap(64, 64)
-            pix.fill()
-            dummy.add_canvas(pix, "warmup")        # 建标签 + 关闭按钮 + 画布
-            dummy.close()                          # 没接任何信号，直接丢掉
-            dummy.deleteLater()
-        except Exception:                          # noqa: BLE001
-            pass
-        self._cap_log("预热·编辑器",
-                      f"耗时 {(time.perf_counter()-t_e)*1000:.0f} ms（一次性）")
+        from session import has_session, session_enabled
+        if not (session_enabled() and has_session()):
+            t_e = time.perf_counter()
+            try:
+                dummy = EditorWindow()
+                pix = QPixmap(64, 64)
+                pix.fill()
+                dummy.add_canvas(pix, "warmup")
+                dummy.close()
+                dummy.deleteLater()
+            except Exception:                      # noqa: BLE001
+                pass
+            self._cap_log("预热·编辑器",
+                          f"耗时 {(time.perf_counter()-t_e)*1000:.0f} ms（一次性）")
 
-    def schedule_boot(self, delay_ms: int = 350):
-        """安排"恢复上次截图 + 弹就绪提示"在事件循环里跑（不在 exec() 之前）。
-
-        delay_ms 排在预热（150ms）之后：让预热先把字体/编辑器那两笔一次性开销
-        付掉，这里再建编辑器窗口就只要几十毫秒。
-        """
+    def schedule_boot(self, delay_ms: int = 20):
+        """安排预热与会话恢复在事件循环里分步执行；无会话时把 UI 预热延后到空闲期。"""
+        from session import has_session, session_enabled
         QTimer.singleShot(0, self._warmup)
         QTimer.singleShot(delay_ms, self.boot_restore)
+        if not (session_enabled() and has_session()):
+            QTimer.singleShot(800, self._warm_ui)
 
     def boot_restore(self):
         """事件循环跑起来之后再做：恢复上次截图 + 弹"已就绪"提示。
@@ -1327,6 +1463,7 @@ class PyShotApp(QObject):
         self._minimized_by_capture = already + newly
         for ed in newly:
             ed.showMinimized()
+        return bool(newly)
 
     def _finish_capture_session(self):
         """截图流程结束后把之前最小化的编辑器还原。"""
@@ -1403,7 +1540,7 @@ class PyShotApp(QObject):
             finally:
                 self._finish_capture_session()
 
-        QTimer.singleShot(120, _open)
+        QTimer.singleShot(20, _open)
 
     # ---------- 延迟截图 ----------
     def _set_capture_delay(self, seconds: int, quiet: bool = False):
@@ -1455,8 +1592,9 @@ class PyShotApp(QObject):
         if screen is None:
             screen = QGuiApplication.screenAt(QCursor.pos()) \
                 or QGuiApplication.primaryScreen()
+        did_minimize = False
         if not prepared:
-            self._prepare_capture()
+            did_minimize = bool(self._prepare_capture())
 
         def _grab():
             try:
@@ -1470,8 +1608,48 @@ class PyShotApp(QObject):
             self._notify(tr("全屏截图完成"), label)
             self._finish_capture_session()
 
-        # 等最小化动画结束再抓，否则窗口残影会进图
-        QTimer.singleShot(280, _grab)
+        # 只有确实最小化了编辑器才等动画结束；否则立即抓屏，避免通知中心/飞出面板自动收起
+        if did_minimize:
+            QTimer.singleShot(280, _grab)
+        else:
+            _grab()
+
+    def capture_active_window(self, prepared: bool = False):
+        """截取当前最前面的活动窗口（无延迟直抓，保留阴影/圆角真实区域）。"""
+        from capture_utils import (foreground_window_rect, grab_rect_gdi,
+                                   grab_region_printwindow, pixmap_is_blank)
+        if not prepared and self._capture_with_delay(
+                lambda: self.capture_active_window(prepared=True), "活动窗口截图"):
+            return
+        hwnd, phys = foreground_window_rect()
+        if not hwnd or phys is None:
+            self._notify(tr("活动窗口截图"), tr("未找到可截取的活动窗口"))
+            return
+        did_minimize = False
+        if not prepared:
+            did_minimize = bool(self._prepare_capture())
+
+        def _grab():
+            scr = QGuiApplication.screenAt(phys.center()) or QGuiApplication.primaryScreen()
+            dpr = float(scr.devicePixelRatio() or 1.0) if scr else 1.0
+            pix = grab_rect_gdi(phys, dpr)
+            if pix is None or pixmap_is_blank(pix):
+                alt = grab_region_printwindow(phys, dpr)
+                if alt is not None and not pixmap_is_blank(alt):
+                    pix = alt
+            if pix is None or pix.isNull():
+                self._notify(tr("活动窗口截图"), tr("未找到可截取的活动窗口"))
+                self._finish_capture_session()
+                return
+            self.auto_copy(pix)
+            self.open_editor(pix)
+            self._notify(tr("活动窗口截图完成"), f"{pix.width()}×{pix.height()}")
+            self._finish_capture_session()
+
+        if did_minimize:
+            QTimer.singleShot(280, _grab)
+        else:
+            _grab()
 
     def capture_all_screens(self):
         """把所有显示器拼成一张长图（旧的全屏行为）。"""
@@ -1656,11 +1834,7 @@ class PyShotApp(QObject):
             print(f"[{title}] {msg}")
 
     def notify_ready(self, restored: int = 0):
-        """启动就绪提示（整个启动过程只弹这一条）。
-
-        把热键、托盘用法、退出方式一次说清，避免"启动"和"就绪"两条气泡。
-        恢复了上次的截图时，在标题上提一句。
-        """
+        """启动就绪提示：默认静默不弹右下角气泡（可在偏好设置中开启）；热键全部不可用时仍提醒。"""
         if not self._hotkey_ok:
             tried = "、".join(DEFAULT_HOTKEYS)
             self._notify(
@@ -1668,6 +1842,8 @@ class PyShotApp(QObject):
                 tr("热键（{}）都被占用，请双击托盘图标截图。\n", tried) +
                 tr("可用环境变量 PYSHOT_HOTKEY 指定其他组合，"
                    "例如 PYSHOT_HOTKEY=ctrl+alt+j"))
+            return
+        if not get_setting("notify_on_ready", False):
             return
         title = (tr("PyShot 已启动（恢复了 {} 张上次的截图）").format(restored)
                  if restored else tr("PyShot 已启动"))
@@ -1843,31 +2019,63 @@ class PyShotApp(QObject):
     def _hook_session(self, editor):
         """编辑器内容变化时（防抖）把会话写到磁盘。"""
         editor.session_dirty.connect(self._schedule_session_save)
-        # 关窗口时**立刻**存：这时标签还在，晚了就取不到了
-        editor.closing.connect(self.save_session_now)
+        editor.tabs_closed.connect(self._on_tabs_closed)
+        # 关窗口时异步增量存：不阻塞界面，也不丢数据
+        editor.closing.connect(lambda: self.save_session_now(async_write=True))
         for i in range(editor.tabs.count()):
             scroll = editor.tabs.widget(i)
             canvas = scroll.widget() if hasattr(scroll, "widget") else None
             if canvas is not None and hasattr(canvas, "shapes_changed"):
                 canvas.shapes_changed.connect(self._schedule_session_save)
 
+    def _on_tabs_closed(self):
+        self._tabs_closed_by_user = getattr(self, "_tabs_closed_by_user", 0) + 1
+        self._schedule_session_save()
+
     def _schedule_session_save(self):
         """延迟 1.5 秒写盘：连续操作只写一次，也不阻塞界面。"""
         if getattr(self, "_session_timer", None) is None:
             self._session_timer = QTimer()
             self._session_timer.setSingleShot(True)
-            self._session_timer.timeout.connect(self.save_session_now)
+            self._session_timer.timeout.connect(
+                lambda: self.save_session_now(async_write=True))
         self._session_timer.start(1500)
 
-    def save_session_now(self):
-        """把所有编辑器的标签写进会话缓存（用户不用手动保存）。"""
-        from session import load_session, save_session, session_enabled
+    def _apply_saved_paths(self, ok: bool, saved_map: dict):
+        if ok:
+            self._tabs_closed_by_user = 0
+        for ed in list(self.editors):
+            for i in range(ed.tabs.count()):
+                scroll = ed.tabs.widget(i)
+                canvas = scroll.widget() if hasattr(scroll, "widget") else None
+                uid = getattr(canvas, "_session_uid", None)
+                if uid is None or uid not in saved_map:
+                    continue
+                path, rev = saved_map[uid]
+                if getattr(canvas, "_pixmap_rev", None) == rev:
+                    canvas._session_file = path
+                    canvas._saved_rev = rev
+                    if hasattr(canvas, "is_loaded") and not canvas.is_loaded():
+                        canvas._lazy_path = path
+
+    def _on_session_thread_done(self, ok: bool, saved_map: dict):
+        self._apply_saved_paths(ok, saved_map)
+        if getattr(self, "_session_save_pending", False):
+            self._session_save_pending = False
+            self.save_session_now(async_write=True)
+
+    def save_session_now(self, async_write: bool = False):
+        """把所有编辑器的标签增量写进会话缓存（未改动历史图不重编码）。"""
+        from session import (cached_tab_count, load_session, save_session,
+                             save_session_with_paths, session_enabled)
         if not session_enabled():
             return False
+        if getattr(self, "_session_timer", None) is not None:
+            self._session_timer.stop()
         tabs = []
         for ed in list(self.editors):
             try:
-                tabs.extend(ed.session_tabs())
+                tabs.extend(ed.session_tabs(for_background=async_write))
             except Exception:                      # noqa: BLE001
                 continue
         if not tabs and not self.editors:
@@ -1877,15 +2085,23 @@ class PyShotApp(QObject):
         # 保护：当前标签比缓存里还少，且少掉的那些并不是用户主动关掉的
         # （编辑器是新建的、或标签数凭空变少），就不要覆盖缓存 ——
         # 否则"关窗口再截图"会把历史缓存冲掉，连重启都找不回来。
-        try:
-            cached = len(load_session())
-        except Exception:                          # noqa: BLE001
-            cached = 0
+        cached = cached_tab_count()
         if tabs and cached > len(tabs) and getattr(self, "_tabs_closed_by_user",
                                                    0) == 0:
             self._cap_log(f"跳过保存：当前 {len(tabs)} 个标签少于缓存的 {cached} 个")
             return False
-        return save_session(tabs)
+        if async_write:
+            t = getattr(self, "_session_thread", None)
+            if t is not None and t.isRunning():
+                self._session_save_pending = True
+                return True
+            self._session_thread = SessionSaveThread(tabs, self)
+            self._session_thread.done.connect(self._on_session_thread_done)
+            self._session_thread.start()
+            return True
+        ok, saved_map = save_session_with_paths(tabs)
+        self._apply_saved_paths(ok, saved_map)
+        return ok
 
     def _restore_into(self, editor) -> int:
         """把会话缓存里的截图恢复到指定编辑器（已有标签则不动）。"""
@@ -1893,7 +2109,7 @@ class PyShotApp(QObject):
         if not session_enabled() or editor.tabs.count() > 0:
             return 0
         try:
-            tabs = load_session()
+            tabs = load_session(lazy=True)
         except Exception:                          # noqa: BLE001
             return 0
         if not tabs:
@@ -1906,7 +2122,7 @@ class PyShotApp(QObject):
         from session import load_session, session_enabled
         if not session_enabled():
             return 0
-        tabs = load_session()
+        tabs = load_session(lazy=True)
         if not tabs:
             return 0
         editor = self._create_editor()
@@ -1965,6 +2181,7 @@ class PyShotApp(QObject):
     def _create_editor(self):
         """建一个编辑器窗口并接好信号（内容可以为空）。"""
         editor = EditorWindow()
+        editor._app_bridge = self
         editor.setWindowIcon(make_tray_icon())
         editor.setAttribute(Qt.WA_DeleteOnClose)
         editor.destroyed.connect(
@@ -1991,7 +2208,7 @@ class PyShotApp(QObject):
         """把截图送进编辑器：已有编辑器就新增标签页，否则新建窗口。"""
         editor = self.editors[-1] if self.editors else self._create_editor()
         editor.add_canvas(pixmap)
-        editor.set_hotkey_hint(self.hotkey_text)
+        editor.set_hotkey_hint(self.hotkey_text, self.full_hotkey_text)
         editor.show()
         editor.setWindowState(editor.windowState() & ~Qt.WindowMinimized)
         editor.raise_()

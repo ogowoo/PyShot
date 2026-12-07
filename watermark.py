@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog,
                                QSlider, QSpinBox, QToolButton, QVBoxLayout,
                                QWidget)
 from i18n import tr
+from style import current_theme
 
 DEFAULT_SETTINGS = {
     # ---- 文字水印 ----
@@ -467,7 +468,7 @@ class WatermarkDialog(QDialog):
     def _update_color_button(self):
         self.color_btn.setStyleSheet(
             f"background:{self._color.name()};"
-            "border:1px solid #3a3e47;border-radius:4px;")
+            f"border:1px solid {current_theme()['border_strong']};border-radius:6px;")
 
     # ---------- 图片水印 ----------
     def _build_image_group(self) -> QGroupBox:
@@ -516,7 +517,7 @@ class WatermarkDialog(QDialog):
         self.image_thumb.setFixedSize(72, 40)
         self.image_thumb.setAlignment(Qt.AlignCenter)
         self.image_thumb.setStyleSheet(
-            "border:1px solid #3a3e47;border-radius:4px;color:#9aa0ab;")
+            f"border:1px solid {current_theme()['border_strong']};border-radius:6px;color:{current_theme()['text_dim']};")
         row2.addWidget(self.image_thumb)
         lay.addLayout(row2)
         self._update_image_thumb()

@@ -67,7 +67,7 @@ class Shape:
         return out
 
     def rotated_handles(self) -> list:
-        """8 个缩放手柄（旋转后）+ 1 个旋转手柄；不可缩放的图形返回 []。"""
+        """8 个缩放手柄（旋转后）+ 1 个旋转手柄；线段类（2 个端点）只返回 2 个端点。"""
         local = self.handles()
         if not local:
             return []
@@ -82,6 +82,8 @@ class Shape:
                 pts.append(QPointF(
                     c.x() + dx * math.cos(rad) - dy * math.sin(rad),
                     c.y() + dx * math.sin(rad) + dy * math.cos(rad)))
+        if len(pts) < 8:
+            return pts
         r = self.bounding_rect()
         top_mid = QPointF((pts[0].x() + pts[2].x()) / 2.0,
                           (pts[0].y() + pts[2].y()) / 2.0)
@@ -216,6 +218,16 @@ class RectShape(Shape):
     def move_by(self, dx, dy):
         self.rect.translate(dx, dy)
 
+    def contains(self, pos: QPointF, tol: float = 6.0) -> bool:
+        outer = self.rect.adjusted(-tol, -tol, tol, tol)
+        if not outer.contains(pos):
+            return False
+        if self.fill:
+            return True
+        pad = tol + self.width * 0.6
+        inner = self.rect.adjusted(pad, pad, -pad, -pad)
+        return not (inner.isValid() and inner.contains(pos))
+
 
 class EllipseShape(RectShape):
     def draw(self, painter, canvas):
@@ -238,11 +250,30 @@ class LineShape(Shape):
     def handles(self):
         return [QPointF(self.p1), QPointF(self.p2)]
 
-    def resize_by_handle(self, index: int, pos: QPointF):
+    def resize_by_handle(self, index: int, pos: QPointF,
+                         keep_aspect: bool = False):
+        anchor = self.p2 if index == 0 else self.p1
+        target = QPointF(pos)
+        if keep_aspect:
+            d = target - anchor
+            ang = round(math.atan2(d.y(), d.x()) / (math.pi / 4))
+            length = math.hypot(d.x(), d.y())
+            target = anchor + QPointF(
+                length * math.cos(ang * math.pi / 4),
+                length * math.sin(ang * math.pi / 4))
         if index == 0:
-            self.p1 = QPointF(pos)
+            self.p1 = target
         else:
-            self.p2 = QPointF(pos)
+            self.p2 = target
+
+    def contains(self, pos: QPointF, tol: float = 6.0) -> bool:
+        # 按点到线段的实际距离命中，避免斜线外接矩形空白处误选中
+        vx, vy = self.p2.x() - self.p1.x(), self.p2.y() - self.p1.y()
+        wx, wy = pos.x() - self.p1.x(), pos.y() - self.p1.y()
+        seg_len2 = vx * vx + vy * vy
+        t = 0.0 if seg_len2 < 1e-6 else max(0.0, min(1.0, (wx * vx + wy * vy) / seg_len2))
+        px, py = self.p1.x() + t * vx, self.p1.y() + t * vy
+        return math.hypot(pos.x() - px, pos.y() - py) <= tol + self.width * 0.6
 
     def apply_rect(self, rect: QRectF):
         # 直线按外接矩形拉伸两个端点（保持方向）
@@ -340,13 +371,14 @@ class PenShape(Shape):
 
 class TextShape(Shape):
     def __init__(self, color, width, pos: QPointF, text: str, font_size: int,
-                 family: str = ""):
+                 family: str = "", box_width: float = 0.0):
         super().__init__(color, width)
         self.pos = QPointF(pos)
         self.text = text
         self.font_size = max(8, int(font_size))
         self.family = family or ""      # 空 = 用默认字体（微软雅黑）
         self.bold = True
+        self.box_width = max(0.0, float(box_width or 0.0))   # >0 时按该宽度自动换行重排
 
     def font(self) -> QFont:
         f = QFont(self.family or "Microsoft YaHei")
@@ -356,32 +388,66 @@ class TextShape(Shape):
 
     def draw(self, painter, canvas):
         painter.setFont(self.font())
-        painter.setPen(QPen(self.color))
-        # 白色描边提升可读性
         metrics = painter.fontMetrics()
+        if self.box_width > 0:
+            flags = Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop
+            r = QRectF(self.pos.x(), self.pos.y() - metrics.ascent(),
+                       self.box_width, 100000.0)
+            painter.setPen(QPen(QColor(255, 255, 255, 200)))
+            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                painter.drawText(r.translated(ox, oy), flags, self.text)
+            painter.setPen(QPen(self.color))
+            painter.drawText(r, flags, self.text)
+            return
+        # 无固定宽度：逐行绘制
         for i, line in enumerate(self.text.split("\n")):
             y = self.pos.y() + i * metrics.lineSpacing()
+            painter.setPen(QPen(QColor(255, 255, 255, 200)))
             for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                painter.setPen(QPen(QColor(255, 255, 255, 200)))
                 painter.drawText(QPointF(self.pos.x() + ox, y + oy), line)
             painter.setPen(QPen(self.color))
             painter.drawText(QPointF(self.pos.x(), y), line)
 
     def bounding_rect(self):
         metrics = _metrics(self.font())
+        if self.box_width > 0:
+            from PySide6.QtCore import QRect
+            br = metrics.boundingRect(
+                QRect(0, 0, max(12, int(round(self.box_width))), 100000),
+                Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop, self.text)
+            w = max(self.box_width, float(br.width()))
+            h = max(float(metrics.lineSpacing()), float(br.height()))
+            return QRectF(self.pos.x() - 2, self.pos.y() - metrics.ascent() - 2,
+                          w + 6, h + 6)
         lines = self.text.split("\n")
         w = max((metrics.horizontalAdvance(s) for s in lines), default=0)
         h = metrics.lineSpacing() * len(lines)
         return QRectF(self.pos.x() - 2, self.pos.y() - metrics.ascent() - 2,
                       w + 6, h + 6)
 
+    def resize_by_handle(self, index: int, pos: QPointF,
+                         keep_aspect: bool = False):
+        """左右边及四角默认拉动文本框宽度并自动换行重排；按住 Shift 拖角手柄可等比缩放字号，上下中手柄调整字号。"""
+        r = self.bounding_rect()
+        if index in (3, 7) or (index in (0, 2, 4, 6) and not keep_aspect):
+            if index in (2, 3, 4):
+                self.box_width = max(24.0, pos.x() - r.left() - 4.0)
+            else:
+                new_w = max(24.0, r.right() - pos.x() - 4.0)
+                self.pos.setX(r.right() - new_w - 4.0)
+                self.box_width = new_w
+            return
+        super().resize_by_handle(index, pos, True if index in (0, 2, 4, 6) else keep_aspect)
+
     def apply_rect(self, rect: QRectF):
-        """缩放文字：按高度比例改字号（8~400），并把左上角搬到新位置。"""
+        """缩放文字：按高度比例改字号（8~400），有换行框宽时等比缩放框宽。"""
         old = self.bounding_rect()
         if old.height() < 2:
             return
         ratio = rect.height() / old.height()
         self.font_size = int(min(400, max(8, round(self.font_size * ratio))))
+        if self.box_width > 0 and old.width() > 2:
+            self.box_width = max(24.0, self.box_width * (rect.width() / old.width()))
         metrics = _metrics(self.font())
         self.pos = QPointF(rect.left() + 2,
                            rect.top() + 2 + metrics.ascent())
@@ -456,34 +522,91 @@ class StepShape(Shape):
 
 
 class HighlightShape(Shape):
-    """荧光笔高亮：半透明色块。"""
+    """荧光笔高亮：支持自由笔触涂抹，同时兼容旧版矩形高亮。"""
 
-    def __init__(self, color, width, rect: QRectF):
+    def __init__(self, color, width, rect: QRectF | None = None, points=None):
         super().__init__(color, width)
-        self.rect = QRectF(rect).normalized()
+        self.points = [QPointF(p) for p in points] if points is not None else None
+        self.rect = QRectF(rect).normalized() if rect is not None else QRectF()
+
+    def add_point(self, p: QPointF):
+        if self.points is None:
+            self.points = []
+        self.points.append(QPointF(p))
+
+    def _stroke_width(self) -> float:
+        return max(14.0, float(self.width) * 5.0)
 
     def draw(self, painter, canvas):
         c = QColor(self.color)
-        c.setAlpha(110)
+        c.setAlpha(95)
+        if self.points is not None:
+            if not self.points:
+                return
+            pen = QPen(c, self._stroke_width(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            pen.setCosmetic(False)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            if len(self.points) == 1:
+                painter.drawPoint(self.points[0])
+                return
+            path = QPainterPath(self.points[0])
+            for pt in self.points[1:]:
+                path.lineTo(pt)
+            painter.drawPath(path)
+            return
         painter.setPen(Qt.NoPen)
         painter.setBrush(c)
         painter.drawRect(self.rect)
 
     def bounding_rect(self):
+        if self.points is not None:
+            if not self.points:
+                return QRectF()
+            pad = self._stroke_width() / 2.0
+            xs = [p.x() for p in self.points]
+            ys = [p.y() for p in self.points]
+            return QRectF(min(xs) - pad, min(ys) - pad,
+                          max(xs) - min(xs) + pad * 2,
+                          max(ys) - min(ys) + pad * 2)
         return self.rect
 
+    def apply_rect(self, rect: QRectF):
+        if self.points is None:
+            self.rect = QRectF(rect).normalized()
+            return
+        old = self.bounding_rect()
+        if old.width() < 1 or old.height() < 1 or not self.points:
+            return
+        sx = rect.width() / old.width()
+        sy = rect.height() / old.height()
+        self.points = [QPointF(rect.left() + (p.x() - old.left()) * sx,
+                               rect.top() + (p.y() - old.top()) * sy)
+                       for p in self.points]
+
     def move_by(self, dx, dy):
-        self.rect.translate(dx, dy)
+        if self.points is not None:
+            d = QPointF(dx, dy)
+            self.points = [p + d for p in self.points]
+        else:
+            self.rect.translate(dx, dy)
+
+    def transform(self, t: QTransform):
+        if self.points is not None:
+            self.points = [t.map(p) for p in self.points]
+        else:
+            super().transform(t)
 
 
 class MosaicShape(Shape):
-    """马赛克：绘制时将底图对应区域像素化。"""
+    """马赛克 / 平滑模糊：绘制时将底图对应区域像素化或平滑模糊。"""
 
     PIXEL = 12
 
-    def __init__(self, color, width, rect: QRectF):
+    def __init__(self, color, width, rect: QRectF, blur: bool = False):
         super().__init__(color, width)
         self.rect = QRectF(rect).normalized()
+        self.blur = bool(blur)
 
     def draw(self, painter, canvas):
         src = canvas.base_pixmap
@@ -492,10 +615,12 @@ class MosaicShape(Shape):
             return
         region = src.copy(r)
         region.setDevicePixelRatio(1.0)     # 避免源 dpr 影响贴图尺寸
-        w = max(1, r.width() // self.PIXEL)
-        h = max(1, r.height() // self.PIXEL)
+        px = max(4, min(48, int(getattr(self, "width", 3) or 3) * 3))
+        w = max(1, r.width() // px)
+        h = max(1, r.height() // px)
         small = region.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        blocky = small.scaled(r.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        mode = Qt.SmoothTransformation if getattr(self, "blur", False) else Qt.FastTransformation
+        blocky = small.scaled(r.size(), Qt.IgnoreAspectRatio, mode)
         blocky.setDevicePixelRatio(1.0)
         # 用显式目标/源矩形，坐标系与图形一致（图像物理像素）
         painter.drawPixmap(QRectF(r), blocky, QRectF(blocky.rect()))

@@ -21,9 +21,11 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage,
                            QPainter, QPainterPath, QPen, QPixmap, QRegion)
 from PySide6.QtWidgets import QWidget
 from i18n import tr
+from capture_utils import enumerate_visible_windows, grab_rect_gdi
 # 诊断日志：直接顶层导入（**不要**用 try/except 包着导入 —— 单文件合并时
 # 本地导入行会被删掉，留下一个空的 try 块，直接语法错误）
 from diag import log as _dlog, timed as _dtimed
+from diag import enabled
 
 # ---------------------------------------------------------------- 实例注册表
 # 覆盖层是**无父窗口**的顶层窗口 —— findChildren() 找不到它们。
@@ -98,12 +100,23 @@ def grab_logical_region(region: QRect) -> QPixmap:
 
 
 def grab_screen(screen) -> QPixmap:
-    """抓取一整块显示器；常规抓屏是空白/纯色时回退 PrintWindow。
+    """抓取一整块显示器；优先用 CAPTUREBLT 抓全分层/飞出面板，空白时回退 PrintWindow。
 
     用于「全屏截图」与托盘里的「截取指定显示器」。
     """
     geo = screen.geometry()
-    pix = grab_logical_region(geo)
+    dpr = float(screen.devicePixelRatio() or 1.0)
+    pix = None
+    screens = QGuiApplication.screens()
+    uniform_dpi = len(screens) <= 1 or all(
+        abs(float(s.devicePixelRatio() or 1.0) - dpr) < 1e-4 for s in screens
+    )
+    if uniform_dpi:
+        phys = QRect(int(round(geo.x() * dpr)), int(round(geo.y() * dpr)),
+                     int(round(geo.width() * dpr)), int(round(geo.height() * dpr)))
+        pix = grab_rect_gdi(phys, dpr)
+    if pix is None or pix.isNull():
+        pix = grab_logical_region(geo)
     from capture_utils import grab_region_printwindow, pixmap_is_blank
     if not pixmap_is_blank(pix):
         return pix
@@ -171,6 +184,8 @@ class SnipperOverlay(QWidget):
         self._origin = QPoint()
         self._current = QPoint()
         self._selecting = False
+        self._snap_rects: list = []
+        self._hover_snap: QRect | None = None
         self._active = False              # 是否处于截图会话中
         self._warmed = False
         # “选滚动条”模式：选区外遮罩、选区内鼠标穿透（能真的点到应用里的滚动条）
@@ -181,30 +196,50 @@ class SnipperOverlay(QWidget):
         _ALL_OVERLAYS.add(self)   # 见文件头的注册表说明
         self._point_timer.timeout.connect(self._poll_point_click)
 
+    def _collect_snap_rects(self):
+        """遮罩已上屏后再异步收集可吸附窗口，避免阻塞首次截屏显示。"""
+        if not self._active or self.mode != "region":
+            return
+        try:
+            dpr = float(self.screen.devicePixelRatio() or 1.0)
+            local_bounds = self.rect() if self._geo.isNull() else QRect(
+                0, 0, self._geo.width(), self._geo.height())
+            rects = []
+            for pr in enumerate_visible_windows():
+                lr = QRect(
+                    int(round(pr.x() / dpr)) - self._geo.x(),
+                    int(round(pr.y() / dpr)) - self._geo.y(),
+                    int(round(pr.width() / dpr)),
+                    int(round(pr.height() / dpr)),
+                ).intersected(local_bounds)
+                if lr.width() >= 24 and lr.height() >= 24:
+                    rects.append(lr)
+            self._snap_rects = rects
+            pos = self.mapFromGlobal(QCursor.pos())
+            for sr in rects:
+                if sr.contains(pos):
+                    self._hover_snap = sr
+                    self.update()
+                    break
+        except Exception:                          # noqa: BLE001
+            self._snap_rects = []
+
     def screen_geometry(self) -> QRect:
         """本覆盖层覆盖的显示器逻辑矩形。"""
         return self.screen.geometry()
 
     # ---------- 预热 ----------
     def warmup(self, hold_ms: int = 3000):
-        """启动时预热窗口，消除"首次截图遮罩迟迟不出现"。
-
-        实测（Windows）：进程内第一个置顶全屏窗口虽然很早 paintEvent 就画完了，
-        但系统要好几秒才真正把它合成上屏（4~5 秒）；而一旦上屏过，之后每次
-        show() 只要 ~0.3 秒。所以这里在启动时以**完全透明 + 鼠标穿透**的方式
-        先上屏一次，代价在启动阶段付掉，用户第一次截图就是快的。
-
-        透明（opacity=0）不会被合成进屏幕画面，因此也不会污染截图。
-        """
+        """启动时静默预热窗口与 DWM 合成（先 createWinId 再设 opacity=0，零闪烁）。"""
         if self._warmed:
             return
         self._warmed = True
         self.setGeometry(self.screen.geometry())
+        self.createWinId()
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setWindowOpacity(0.0)
-        # Windows DWM 可能在 opacity=0 生效前先合成黑色首帧。
-        # 预热阶段不上屏，避免启动时闪现全屏遮罩。
-        QTimer.singleShot(0, self._end_warmup)
+        self.show()
+        QTimer.singleShot(60, self._end_warmup)
 
     def _end_warmup(self):
         if self._active:          # 用户已经自己开始截图了，别去隐藏
@@ -226,6 +261,10 @@ class SnipperOverlay(QWidget):
         self._origin = QPoint(-1, -1)
         self._current = QPoint(-1, -1)
         self._geo = self.screen.geometry()
+        self._hover_snap = None
+        self._snap_rects = []
+        if self.mode == "region":
+            QTimer.singleShot(0, self._collect_snap_rects)
         # **必须"先抓屏、后显示"**。
         # 曾经为了降低首屏延迟改成"先显示遮罩、再抓屏"，靠
         # SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 把遮罩排除在抓屏之外；
@@ -236,8 +275,9 @@ class SnipperOverlay(QWidget):
         with _dtimed("遮罩·抓底图", f"屏={self.screen.name()} "
                                     f"dpr={self.screen.devicePixelRatio()}"):
             self._bg = self.screen.grabWindow(0)
-            self._img = self._bg.toImage() if not self._bg.isNull() else None
-        _dlog("遮罩·抓底图结果", self.bg_report())
+            self._img = None
+        if enabled():
+            _dlog("遮罩·抓底图结果", self.bg_report())
         if self._bg.isNull():
             self._ensure_bg()                      # 抓失败：兜底一张，别让流程断
         # 用显式几何 + show()，比 showFullScreen() 在多屏/首次显示时更可靠地铺满整屏
@@ -310,7 +350,7 @@ class SnipperOverlay(QWidget):
             pm.fill(QColor(24, 26, 32))
             pm.setDevicePixelRatio(self.devicePixelRatioF() or 1.0)
             self._bg = pm
-        self._img = self._bg.toImage()
+        self._img = None
         self.update()
         return self._bg
 
@@ -397,14 +437,14 @@ class SnipperOverlay(QWidget):
         super().closeEvent(e)
 
     def color_at(self, logical_pos: QPoint) -> QColor:
-        """读取覆盖层逻辑坐标处的颜色。"""
-        if self._img is None:
+        """读取覆盖层逻辑坐标处的颜色（仅裁 1×1 像素，避免整屏拷贝）。"""
+        if self._bg is None or self._bg.isNull():
             return QColor()
         dpr = self._bg.devicePixelRatio()
         x = int(logical_pos.x() * dpr)
         y = int(logical_pos.y() * dpr)
-        if 0 <= x < self._img.width() and 0 <= y < self._img.height():
-            return self._img.pixelColor(x, y)
+        if 0 <= x < self._bg.width() and 0 <= y < self._bg.height():
+            return self._bg.copy(x, y, 1, 1).toImage().pixelColor(0, 0)
         return QColor()
 
     # ---------- 交互 ----------
@@ -438,7 +478,15 @@ class SnipperOverlay(QWidget):
             return
         if self._bg is None:
             return                                 # 还没按下去，等底图即可
-        self._current = e.position().toPoint()
+        pt = e.position().toPoint()
+        self._current = pt
+        if self.mode == "region" and not self._selecting:
+            snap = None
+            for sr in self._snap_rects:
+                if sr.contains(pt):
+                    snap = sr
+                    break
+            self._hover_snap = snap
         self.update()
 
     def mouseReleaseEvent(self, e):
@@ -449,8 +497,11 @@ class SnipperOverlay(QWidget):
         self._selecting = False
         rect = QRect(self._origin, self._current).normalized().intersected(self.rect())
         if rect.width() < 6 or rect.height() < 6:
-            self.update()
-            return
+            if self.mode == "region" and self._hover_snap is not None and self._hover_snap.width() >= 6:
+                rect = QRect(self._hover_snap)
+            else:
+                self.update()
+                return
         dpr = self._bg.devicePixelRatio()
         img_rect = QRect(int(rect.x() * dpr), int(rect.y() * dpr),
                          int(rect.width() * dpr), int(rect.height() * dpr))
@@ -524,19 +575,22 @@ class SnipperOverlay(QWidget):
         rect = QRect(self._origin, self._current).normalized().intersected(self.rect())
         selecting = (self.mode in ("region", "scroll") and self._selecting
                      and rect.width() >= 2 and rect.height() >= 2)
-        if selecting:
-            # 选区内恢复原图亮度（源矩形必须夹在图像范围内，否则 drawPixmap 抛异常）
+        snap = self._hover_snap if (self.mode == "region" and not selecting) else None
+        active_rect = rect if selecting else snap
+        if active_rect is not None and active_rect.width() >= 2 and active_rect.height() >= 2:
+            # 选区或吸附窗口内恢复原图亮度
             if has_bg:
                 dpr = self._bg.devicePixelRatio()
-                src = QRect(int(rect.x() * dpr), int(rect.y() * dpr),
-                            int(rect.width() * dpr), int(rect.height() * dpr))
+                src = QRect(int(active_rect.x() * dpr), int(active_rect.y() * dpr),
+                            int(active_rect.width() * dpr), int(active_rect.height() * dpr))
                 src = src.intersected(self._bg.rect())
                 if not src.isEmpty():
-                    p.drawPixmap(QRectF(rect), self._bg, QRectF(src))
-            self._draw_guides(p, rect)
-            self._draw_selection_border(p, rect)
-            self._draw_size_label(p, rect)
-        else:
+                    p.drawPixmap(QRectF(active_rect), self._bg, QRectF(src))
+            if selecting:
+                self._draw_guides(p, active_rect)
+            self._draw_selection_border(p, active_rect)
+            self._draw_size_label(p, active_rect)
+        if not selecting:
             # 未开始拖拽：用全屏十字准线告诉用户当前落点
             self._draw_crosshair(p, self._current)
 
@@ -657,7 +711,7 @@ class SnipperOverlay(QWidget):
         elif self.mode == "point":
             text = tr("蓝框内可直接点击滚动条【滑块】→ 自动开始滚动    ·    Esc 取消")
         else:
-            text = tr("拖拽选择截图区域    ·    Esc / 右键 取消")
+            text = tr("单击自动截取高亮窗口，或拖拽框选区域    ·    Esc / 右键 取消")
         metrics = p.fontMetrics()
         w = metrics.horizontalAdvance(text) + 36
         h = metrics.height() + 16

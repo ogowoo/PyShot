@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根
 FILES = ["main.py", "snipper.py", "editor.py", "border.py", "watermark.py",
          "scroller.py", "pinboard.py", "bootstrap.py",
          "version.py",       # 版本主题等也在这里，别漏（否则英文界面会蹦中文）
+         "style.py",         # 界面主题名/配色文案也在这里（别漏，否则主题菜单缺翻译）
          "help_text.py", "helpwin.py", "hotkeyui.py"]   # 帮助正文/窗口/热键对话框
 CJK = re.compile(r"[\u4e00-\u9fff]")
 
@@ -214,8 +215,8 @@ EN = {
         "Hotkey registration failed; tried: {}",
     "[PyShot] 收到 Ctrl+C，正在退出…": "Ctrl+C received, exiting…",
     # ---- 版本主题（version.py）----
-    "单文件版也能自己升级":
-        "The single-file build can upgrade itself",
+    "主题、快速保存与活动窗口截图":
+        "Themes, Quick Save, and Active-Window Capture",
     # ---- 检查更新 ----
     "检查更新…": "Check for Updates…",
     "检查更新": "Check for Updates",
@@ -1069,6 +1070,63 @@ EN = {
         "- Language: Options → Language — Simplified Chinese / Traditional Chinese / English.",
     "更多颜色…（基本颜色 + 自定义颜色）":
         "More colors… (basic + custom)",
+    # ---- 多文件升级补丁新增（从 i18n_data.TABLE 回填）----
+    "界面主题": "Theme",
+    "极夜深灰": "Slate Dark",
+    "晴空浅白": "Cloud Light",
+    "北欧冷调": "Nord Frost",
+    "暖纸米白": "Warm Paper",
+    "翡冷翠夜": "Emerald Night",
+    "界面主题已切换": "Theme changed",
+    "填充": "Fill",
+    "半透明填充（矩形/椭圆）": "Translucent fill (Rectangle / Ellipse)",
+    "重命名标签…": "Rename Tab…",
+    "关闭其他标签": "Close Other Tabs",
+    "关闭右侧标签": "Close Tabs to the Right",
+    "关闭全部标签": "Close All Tabs",
+    "标签列表": "Tab List",
+    "输入新标签名称": "Enter new tab title",
+    "Ctrl+滚轮 缩放 · 中键或空格拖动查看": "Ctrl+wheel to zoom · middle-drag or Space to pan",
+    "输入文字，Enter 确认 / Shift+Enter 换行 / Esc 取消":
+        "Type text, Enter to confirm / Shift+Enter for newline / Esc to cancel",
+    "单击自动截取高亮窗口，或拖拽框选区域    ·    Esc / 右键 取消":
+        "Click to capture highlighted window, or drag to select    ·    Esc / right-click to cancel",
+    "快速保存": "Quick Save",
+    "已快速保存：": "Quick saved: ",
+    "设置快速保存目录…": "Set Quick Save Folder…",
+    "选择快速保存目录": "Choose Quick Save Folder",
+    "快速保存目录已设为：": "Quick save folder set to: ",
+    "平滑模糊": "Smooth Blur",
+    "切换像素马赛克 / 平滑模糊": "Toggle pixel mosaic / smooth blur",
+    "活动窗口截图": "Capture Active Window",
+    "截取当前最前面的窗口": "Capture the current foreground window",
+    "活动窗口截图完成": "Active window captured",
+    "未找到可截取的活动窗口": "No active window found to capture",
+    "活动窗口 {}": "Active window {}",
+    "按这个键截当前最前面的窗口": "Press this to capture the foreground window",
+    "自定义活动窗口截图热键": "Custom active-window capture hotkey",
+    "禁用（不注册全局热键）": "Disable (no global hotkey)",
+    "{} 已禁用（不注册全局热键）": "{} disabled (no global hotkey)",
+    "活动窗口截图（全局热键）": "Capture Active Window (global hotkey)",
+    "偏好设置…": "Preferences…",
+    "偏好设置": "Preferences",
+    "常规": "General",
+    "全局热键": "Hotkeys",
+    "保存与特效": "Save & Effects",
+    "快速保存目录": "Quick save folder",
+    "修改…": "Change…",
+    "自动": "Auto",
+    "禁用": "Disable",
+    "已禁用": "Disabled",
+    "打开偏好设置 (Ctrl+,)": "Open Preferences (Ctrl+,)",
+    "矩形高亮": "Rect Highlight",
+    "切换自由涂抹 / 拉框矩形高亮（适合整行整列标亮）":
+        "Toggle freehand / rectangular highlight (great for rows & columns)",
+    "启动时显示托盘提示气泡": "Show tray notification on startup",
+    "输入文字…": "Type text…",
+    "Enter 确认 · Shift+Enter 换行 · Esc 取消":
+        "Enter to confirm · Shift+Enter for newline · Esc to cancel",
+    "选择文字字体": "Choose text font",
 }
 
 
