@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.29.1 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.29.2 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：没装 git 也能更新
+本版主题：切换不弹窗，大图集不卡
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -707,6 +707,7 @@ TABLE = {
     "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）": ("對比 GitHub 上的最新版本；有 git 就直接拉取，沒有則下载源碼包覆蓋（單檔案版替換自身）", "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)"),
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
+    "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
 }
 
 
@@ -1206,10 +1207,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29.1"
+APP_VERSION = "2.29.2"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "没装 git 也能更新"
+VERSION_TITLE = "切换不弹窗，大图集不卡"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-08"
@@ -5774,6 +5775,10 @@ GALLERY_MIN_W = 240          # 卡片最小宽度（决定一行能放几列）
 GALLERY_GAP = 14                  # 卡片间距
 GALLERY_PAD = 10                  # 卡片内边距
 GALLERY_FOOTER_H = 46             # 标题 + 尺寸/时间两行的高度
+# 分批渲染：上百张截图时一次性建卡片+解码缩略图会冻界面。
+# 第一批立即建（打开就能看到内容），其余每次事件循环再补几张。
+GALLERY_FIRST_BATCH = 6
+GALLERY_BATCH = 6
 
 
 class _GalleryCard(QFrame):
@@ -5881,11 +5886,26 @@ class GalleryView(QWidget):
         self._resize_timer.setInterval(60)
         self._resize_timer.timeout.connect(self._relayout)
 
+        # 分批建卡片的定时器（0ms：让出一次事件循环，界面就不会卡）
+        self._build_timer = QTimer(self)
+        self._build_timer.setSingleShot(True)
+        self._build_timer.setInterval(0)
+        self._build_timer.timeout.connect(self._build_batch)
+        self._build = None            # 当前这轮布局的进度（列布局/列高/下标）
+        self._last_geom = None        # 上次排完的 (列数, 列宽)：宽高没变就不重排
+        self._last_count = -1
+        self._built_all = False
+
     # ---------- 数据 ----------
     def set_items(self, items: list):
-        """items: [{idx, title, thumb(QPixmap), size(str), created(str)}, ...]"""
+        """items: [{idx, title, thumb/thumb_fn, size(str), created(str)}, ...]
+
+        thumb 可以是现成的 QPixmap；更推荐 thumb_fn（无参可调用）——
+        缩略图在分批建卡片时才解码，上百张截图也不会卡在打开那一帧。
+        """
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
+        self._last_geom = None        # 数据变了：强制重排
         self._relayout()
 
     def item_count(self) -> int:
@@ -5914,7 +5934,12 @@ class GalleryView(QWidget):
         self._resize_timer.start()
 
     def relayout_now(self):
-        """立即按当前宽度重排（测试/需要精确时机时用；平时走去抖定时器）。"""
+        """立即按当前宽度重排（测试/需要精确时机时用；平时走去抖定时器）。
+
+        正在分批加载时直接返回：打断重来等于把已经解好的缩略图扔掉重做。
+        """
+        if self._build is not None and not self._built_all:
+            return
         self._relayout()
 
     def _clear_columns(self):
@@ -5928,21 +5953,32 @@ class GalleryView(QWidget):
                 w.deleteLater()
 
     def _relayout(self):
-        self._clear_columns()
+        avail = max(1, self.scroll.viewport().width())
         if not self._items:
+            self._build_timer.stop()
+            self._build = None
+            self._clear_columns()
             self.scroll.hide()
             self.empty.show()
             return
-        self.empty.hide()
-        self.scroll.show()
-
-        avail = max(1, self.scroll.viewport().width())
         cols = max(1, (avail + GALLERY_GAP) // (GALLERY_MIN_W + GALLERY_GAP))
         cols = min(cols, len(self._items))
         col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
-        img_w = max(20, col_w - 2 * GALLERY_PAD)
+        geom = (cols, col_w)
+        # 宽度只差几个像素时列数/列宽都没变：卡片不用全部重建
+        if (geom == self._last_geom and self._built_all
+                and len(self._items) == self._last_count):
+            return
 
-        col_layouts, col_heights = [], []
+        self.empty.hide()
+        self.scroll.show()
+        self._build_timer.stop()
+        self._clear_columns()
+        self._build = None
+        self._built_all = False
+
+        img_w = max(20, col_w - 2 * GALLERY_PAD)
+        col_layouts = []
         for _ in range(cols):
             w = QWidget()
             lay = QVBoxLayout(w)
@@ -5951,17 +5987,44 @@ class GalleryView(QWidget):
             lay.addStretch(1)
             self.cols_box.addWidget(w, 1)
             col_layouts.append(lay)
-            col_heights.append(0)
+        self.cols_box.addStretch(1)
 
-        for item in self._items:
-            thumb = item.get("thumb")
-            thumb = thumb if isinstance(thumb, QPixmap) else QPixmap()
+        self._build = {"layouts": col_layouts, "heights": [0] * cols,
+                       "index": 0, "cols": cols, "img_w": img_w}
+        self._last_geom = geom
+        self._last_count = len(self._items)
+        # 先立即建一批，用户马上能看到内容；剩下的分帧补
+        self._build_batch(GALLERY_FIRST_BATCH)
+
+    def _build_batch(self, limit: int = GALLERY_BATCH):
+        """建最多 limit 张卡片就返回，剩下的排队下一帧（避免大图集卡顿）。"""
+        st = self._build
+        if st is None:
+            return
+        cols = st["cols"]
+        layouts = st["layouts"]
+        heights = st["heights"]
+        img_w = st["img_w"]
+        while st["index"] < len(self._items) and limit > 0:
+            item = self._items[st["index"]]
+            st["index"] += 1
+            limit -= 1
+            thumb = None
+            fn = item.get("thumb_fn")
+            if callable(fn):
+                try:
+                    thumb = fn()
+                except Exception:              # noqa: BLE001
+                    thumb = None
+            if not isinstance(thumb, QPixmap):
+                raw = item.get("thumb")
+                thumb = raw if isinstance(raw, QPixmap) else QPixmap()
             if not thumb.isNull() and thumb.width() > 0:
                 img_h = max(1, round(img_w * thumb.height() / thumb.width()))
                 shown = thumb.scaled(img_w, img_h, Qt.KeepAspectRatio,
                                      Qt.SmoothTransformation)
             else:
-                img_h = round(img_w * 9 / 16)      # 没有缩略图：占个 16:9 空位
+                img_h = round(img_w * 9 / 16)  # 没有缩略图：占个 16:9 空位
                 shown = QPixmap()
             card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
                                 shown, item.get("size", ""),
@@ -5970,11 +6033,19 @@ class GalleryView(QWidget):
             card.setFixedHeight(img_h + GALLERY_FOOTER_H)
             card.activated.connect(self.activated)
             # 瀑布流：放进当前最矮的一列
-            col = min(range(cols), key=lambda i: col_heights[i])
-            col_layouts[col].insertWidget(col_layouts[col].count() - 1, card)
-            col_heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+            col = min(range(cols), key=lambda i: heights[i])
+            layouts[col].insertWidget(layouts[col].count() - 1, card)
+            heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+        if st["index"] >= len(self._items):
+            self._built_all = True
+            self._build_timer.stop()
+        elif not self._build_timer.isActive():
+            self._build_timer.start(0)
 
-        self.cols_box.addStretch(1)
+    def stop_loading(self):
+        """停止分批建卡片（切回画布时别在后台继续解码缩略图）。"""
+        self._build_timer.stop()
+        self._build = None
 
     # ---------- 键盘 ----------
     def focus_first(self):
@@ -8195,6 +8266,7 @@ class ScrollCapture(QObject):
 # -*- coding: utf-8 -*-
 """编辑器窗口：左侧工具栏 + 顶部属性栏 + 可缩放画布。"""
 import math
+import time
 import uuid
 from pathlib import Path
 
@@ -8246,6 +8318,12 @@ CAPTURE_DELAY_SETTING = "capture_delay_seconds"
 DEFAULT_CAPTURE_DELAY = 3
 # 托盘/选项里提供的延迟档位
 CAPTURE_DELAY_CHOICES = (0, 2, 3, 5, 10)
+
+# 标签悬停预览：鼠标在同一个标签上停够这么久才弹缩略图（秒）。
+# 太短会"点一下标签就弹窗"（点击时鼠标本来就在标签上）。
+TAB_PREVIEW_DELAY_SEC = 0.6
+# 切换标签后的静默期：这段时间内不弹预览，避免"一切换就弹窗"
+TAB_PREVIEW_SUPPRESS_SEC = 0.4
 
 
 def capture_delay_seconds() -> int:
@@ -10443,6 +10521,10 @@ class EditorWindow(QMainWindow):
         tbar.context_menu_requested.connect(self._show_tab_menu)
         self.tabs.setTabBar(tbar)
         self._hover_tab_idx = -1
+        # 悬停预览要"停住"才弹：用户点标签切换时鼠标必然经过标签栏，
+        # 以前换到新标签就立刻弹缩略图浮窗（看起来像"一切换就弹窗"）。
+        self._hover_since = 0.0          # 当前悬停标签的开始时刻（perf_counter）
+        self._tab_preview_suppress = 0.0  # 切标签后的静默截止时刻（防误弹）
         self._tab_watch_timer = QTimer(self)
         self._tab_watch_timer.setInterval(150)
         self._tab_watch_timer.timeout.connect(self._poll_tab_bar_hover)
@@ -10599,21 +10681,25 @@ class EditorWindow(QMainWindow):
 
     # ---------- 全部截图预览（瀑布流）----------
     def _refresh_gallery(self):
-        """把每个标签页的缩略图喂给瀑布流视图（懒加载图也能出缩略图）。"""
+        """把每个标签页登记给瀑布流视图。
+
+        这里**不解码缩略图**（上百张截图时打开会卡）：只登记一个
+        thumb_fn，由画廊分批渲染时按需解码（懒加载图的 QImageReader
+        缩放解码也在那一批里做）。
+        """
         items = []
         for i in range(self.tabs.count()):
             scroll = self.tabs.widget(i)
             canvas = scroll.widget() if hasattr(scroll, "widget") else None
             if canvas is None or not hasattr(canvas, "thumbnail_pixmap"):
                 continue
-            thumb = canvas.thumbnail_pixmap(360, 360)
             size = canvas.image_size()
             items.append({
                 "idx": i,
                 "title": self.tabs.tabText(i),
-                "thumb": thumb,
                 "size": f"{size.width()} × {size.height()}",
                 "created": getattr(canvas, "_created_at", ""),
+                "thumb_fn": (lambda c=canvas: c.thumbnail_pixmap(300, 220)),
             })
         self.gallery.set_items(items)
 
@@ -10635,6 +10721,10 @@ class EditorWindow(QMainWindow):
         if not getattr(self, "_gallery_mode", False):
             return
         self._gallery_mode = False
+        try:
+            self.gallery.stop_loading()      # 别在后台继续解码上百张缩略图
+        except Exception:                    # noqa: BLE001
+            pass
         self._update_empty_state()
 
     def _open_gallery_item(self, idx: int):
@@ -11723,11 +11813,18 @@ class EditorWindow(QMainWindow):
         return self._bar_preview
 
     def _poll_tab_bar_hover(self):
-        """可靠轮询标签栏悬停状态：不依赖 QTabBar 子控件事件传递。"""
+        """可靠轮询标签栏悬停状态：不依赖 QTabBar 子控件事件传递。
+
+        悬停 0.6 秒才弹缩略图：点标签切换时鼠标必然扫过标签栏，一换就弹
+        看起来就是"一切换就弹窗"；切完标签后再静默 0.4 秒，点击/拖动期间
+        也不弹（按着鼠标就弹窗最烦人）。
+        """
         if (not self.isVisible() or not self.isActiveWindow()
                 or self.tabs.count() == 0
-                or QApplication.activePopupWidget() is not None):
+                or QApplication.activePopupWidget() is not None
+                or QApplication.mouseButtons() != Qt.NoButton):
             self._hover_tab_idx = -1
+            self._hover_since = 0.0
             self._hide_tab_preview()
             return
         tbar = self.tabs.tabBar()
@@ -11735,23 +11832,28 @@ class EditorWindow(QMainWindow):
         idx = tbar.tabAt(pos) if tbar.rect().contains(pos) else -1
         if idx < 0:
             self._hover_tab_idx = -1
+            self._hover_since = 0.0
             self._hide_tab_preview()
             return
-        pv = getattr(self, "_bar_preview", None)
-        already_open = pv is not None and pv.isVisible()
-        if idx == self._hover_tab_idx:
-            if not already_open:
-                r = tbar.tabRect(idx)
-                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
-                if enabled():
-                    log("标签预览", f"触发 idx={idx} pos=({pos.x()},{pos.y()}) anchor=({anchor.x()},{anchor.y()})")
-                self._show_tab_preview_for(idx, anchor)
-        else:
+        now = time.perf_counter()
+        if idx != self._hover_tab_idx:
             self._hover_tab_idx = idx
-            if already_open:
-                r = tbar.tabRect(idx)
-                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
-                self._show_tab_preview_for(idx, anchor)
+            self._hover_since = now
+            self._hide_tab_preview()          # 换到别的标签：先收起旧预览
+            return
+        if now < getattr(self, "_tab_preview_suppress", 0.0):
+            return                            # 刚切换完标签：先别弹
+        if now - self._hover_since < TAB_PREVIEW_DELAY_SEC:
+            return                            # 悬停还没停够
+        pv = getattr(self, "_bar_preview", None)
+        if pv is not None and pv.isVisible():
+            return
+        r = tbar.tabRect(idx)
+        anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
+        if enabled():
+            log("标签预览", f"触发 idx={idx} pos=({pos.x()},{pos.y()}) "
+                           f"anchor=({anchor.x()},{anchor.y()})")
+        self._show_tab_preview_for(idx, anchor)
 
     def _show_tab_preview_for(self, idx: int, anchor: QPoint):
         if not (0 <= idx < self.tabs.count()):
@@ -11907,6 +12009,9 @@ class EditorWindow(QMainWindow):
         _show_preview(lst.currentItem())
 
     def _on_tab_changed(self, idx: int):
+        # 刚切换完标签：先别弹悬停预览（用户可能还想连点下一个）
+        self._tab_preview_suppress = time.perf_counter() + TAB_PREVIEW_SUPPRESS_SEC
+        self._hide_tab_preview()
         canvas = self.canvas
         if canvas is None:
             return

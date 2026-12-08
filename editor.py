@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """编辑器窗口：左侧工具栏 + 顶部属性栏 + 可缩放画布。"""
 import math
+import time
 import uuid
 from pathlib import Path
 
@@ -56,6 +57,12 @@ CAPTURE_DELAY_SETTING = "capture_delay_seconds"
 DEFAULT_CAPTURE_DELAY = 3
 # 托盘/选项里提供的延迟档位
 CAPTURE_DELAY_CHOICES = (0, 2, 3, 5, 10)
+
+# 标签悬停预览：鼠标在同一个标签上停够这么久才弹缩略图（秒）。
+# 太短会"点一下标签就弹窗"（点击时鼠标本来就在标签上）。
+TAB_PREVIEW_DELAY_SEC = 0.6
+# 切换标签后的静默期：这段时间内不弹预览，避免"一切换就弹窗"
+TAB_PREVIEW_SUPPRESS_SEC = 0.4
 
 
 def capture_delay_seconds() -> int:
@@ -2253,6 +2260,10 @@ class EditorWindow(QMainWindow):
         tbar.context_menu_requested.connect(self._show_tab_menu)
         self.tabs.setTabBar(tbar)
         self._hover_tab_idx = -1
+        # 悬停预览要"停住"才弹：用户点标签切换时鼠标必然经过标签栏，
+        # 以前换到新标签就立刻弹缩略图浮窗（看起来像"一切换就弹窗"）。
+        self._hover_since = 0.0          # 当前悬停标签的开始时刻（perf_counter）
+        self._tab_preview_suppress = 0.0  # 切标签后的静默截止时刻（防误弹）
         self._tab_watch_timer = QTimer(self)
         self._tab_watch_timer.setInterval(150)
         self._tab_watch_timer.timeout.connect(self._poll_tab_bar_hover)
@@ -2409,21 +2420,25 @@ class EditorWindow(QMainWindow):
 
     # ---------- 全部截图预览（瀑布流）----------
     def _refresh_gallery(self):
-        """把每个标签页的缩略图喂给瀑布流视图（懒加载图也能出缩略图）。"""
+        """把每个标签页登记给瀑布流视图。
+
+        这里**不解码缩略图**（上百张截图时打开会卡）：只登记一个
+        thumb_fn，由画廊分批渲染时按需解码（懒加载图的 QImageReader
+        缩放解码也在那一批里做）。
+        """
         items = []
         for i in range(self.tabs.count()):
             scroll = self.tabs.widget(i)
             canvas = scroll.widget() if hasattr(scroll, "widget") else None
             if canvas is None or not hasattr(canvas, "thumbnail_pixmap"):
                 continue
-            thumb = canvas.thumbnail_pixmap(360, 360)
             size = canvas.image_size()
             items.append({
                 "idx": i,
                 "title": self.tabs.tabText(i),
-                "thumb": thumb,
                 "size": f"{size.width()} × {size.height()}",
                 "created": getattr(canvas, "_created_at", ""),
+                "thumb_fn": (lambda c=canvas: c.thumbnail_pixmap(300, 220)),
             })
         self.gallery.set_items(items)
 
@@ -2445,6 +2460,10 @@ class EditorWindow(QMainWindow):
         if not getattr(self, "_gallery_mode", False):
             return
         self._gallery_mode = False
+        try:
+            self.gallery.stop_loading()      # 别在后台继续解码上百张缩略图
+        except Exception:                    # noqa: BLE001
+            pass
         self._update_empty_state()
 
     def _open_gallery_item(self, idx: int):
@@ -3534,11 +3553,18 @@ class EditorWindow(QMainWindow):
         return self._bar_preview
 
     def _poll_tab_bar_hover(self):
-        """可靠轮询标签栏悬停状态：不依赖 QTabBar 子控件事件传递。"""
+        """可靠轮询标签栏悬停状态：不依赖 QTabBar 子控件事件传递。
+
+        悬停 0.6 秒才弹缩略图：点标签切换时鼠标必然扫过标签栏，一换就弹
+        看起来就是"一切换就弹窗"；切完标签后再静默 0.4 秒，点击/拖动期间
+        也不弹（按着鼠标就弹窗最烦人）。
+        """
         if (not self.isVisible() or not self.isActiveWindow()
                 or self.tabs.count() == 0
-                or QApplication.activePopupWidget() is not None):
+                or QApplication.activePopupWidget() is not None
+                or QApplication.mouseButtons() != Qt.NoButton):
             self._hover_tab_idx = -1
+            self._hover_since = 0.0
             self._hide_tab_preview()
             return
         tbar = self.tabs.tabBar()
@@ -3546,23 +3572,28 @@ class EditorWindow(QMainWindow):
         idx = tbar.tabAt(pos) if tbar.rect().contains(pos) else -1
         if idx < 0:
             self._hover_tab_idx = -1
+            self._hover_since = 0.0
             self._hide_tab_preview()
             return
-        pv = getattr(self, "_bar_preview", None)
-        already_open = pv is not None and pv.isVisible()
-        if idx == self._hover_tab_idx:
-            if not already_open:
-                r = tbar.tabRect(idx)
-                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
-                if enabled():
-                    log("标签预览", f"触发 idx={idx} pos=({pos.x()},{pos.y()}) anchor=({anchor.x()},{anchor.y()})")
-                self._show_tab_preview_for(idx, anchor)
-        else:
+        now = time.perf_counter()
+        if idx != self._hover_tab_idx:
             self._hover_tab_idx = idx
-            if already_open:
-                r = tbar.tabRect(idx)
-                anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
-                self._show_tab_preview_for(idx, anchor)
+            self._hover_since = now
+            self._hide_tab_preview()          # 换到别的标签：先收起旧预览
+            return
+        if now < getattr(self, "_tab_preview_suppress", 0.0):
+            return                            # 刚切换完标签：先别弹
+        if now - self._hover_since < TAB_PREVIEW_DELAY_SEC:
+            return                            # 悬停还没停够
+        pv = getattr(self, "_bar_preview", None)
+        if pv is not None and pv.isVisible():
+            return
+        r = tbar.tabRect(idx)
+        anchor = tbar.mapToGlobal(QPoint(r.left(), r.bottom() + 4))
+        if enabled():
+            log("标签预览", f"触发 idx={idx} pos=({pos.x()},{pos.y()}) "
+                           f"anchor=({anchor.x()},{anchor.y()})")
+        self._show_tab_preview_for(idx, anchor)
 
     def _show_tab_preview_for(self, idx: int, anchor: QPoint):
         if not (0 <= idx < self.tabs.count()):
@@ -3718,6 +3749,9 @@ class EditorWindow(QMainWindow):
         _show_preview(lst.currentItem())
 
     def _on_tab_changed(self, idx: int):
+        # 刚切换完标签：先别弹悬停预览（用户可能还想连点下一个）
+        self._tab_preview_suppress = time.perf_counter() + TAB_PREVIEW_SUPPRESS_SEC
+        self._hide_tab_preview()
         canvas = self.canvas
         if canvas is None:
             return

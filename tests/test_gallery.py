@@ -121,6 +121,48 @@ app.processEvents()
 empty.preview_all()
 check("没有标签时不进预览页", empty.stack.currentWidget() is empty.empty_page)
 
+# ---------- 5.1) 上百张截图：分批渲染，不一次性冻住 ----------
+big = EditorWindow(solid(320, 200))
+big.resize(1200, 800)
+big.show()
+app.processEvents()
+for i in range(39):
+    big.add_canvas(solid(320, 200), f"批量{i + 2}")
+app.processEvents()
+check("批量窗口有 40 个标签", big.tabs.count() == 40, str(big.tabs.count()))
+
+big.preview_all()
+first = len(big.gallery.cards())
+check("打开预览先立刻渲染首批（不是一次全建）",
+      0 < first <= 12, f"首批 {first} 张")
+# 跑几轮事件循环，剩下的分批补完
+for _ in range(60):
+    app.processEvents()
+    QTest.qWait(5)
+    if len(big.gallery.cards()) >= 40:
+        break
+check("分批补齐到全部 40 张", len(big.gallery.cards()) == 40,
+      f"实际 {len(big.gallery.cards())}")
+check("每张卡片都有缩略图",
+      all(not c.img.pixmap().isNull() for c in big.gallery.cards()))
+
+# 切回画布应停止后台加载
+QTest.keyClick(big.gallery, Qt.Key_Escape)
+app.processEvents()
+check("退出预览后停止分批加载",
+      big.gallery._build_timer.isActive() is False)
+
+# ---------- 5.2) 切标签后的悬停预览静默 ----------
+import time as _time
+
+win.tabs.setCurrentIndex(0)
+app.processEvents()
+check("切标签后有一小段静默期（防一切换就弹窗）",
+      win._tab_preview_suppress > _time.perf_counter())
+check("切标签后预览浮窗是收起的",
+      not (getattr(win, "_bar_preview", None) is not None
+           and win._bar_preview.isVisible()))
+
 # ---------- 6) 三语标题 ----------
 # PYSHOT_LANG 的优先级高于 set_language（它是强制指定用的），先摘掉
 _saved_lang = os.environ.pop("PYSHOT_LANG", None)

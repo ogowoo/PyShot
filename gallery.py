@@ -28,6 +28,10 @@ GALLERY_MIN_W = 240          # 卡片最小宽度（决定一行能放几列）
 GALLERY_GAP = 14                  # 卡片间距
 GALLERY_PAD = 10                  # 卡片内边距
 GALLERY_FOOTER_H = 46             # 标题 + 尺寸/时间两行的高度
+# 分批渲染：上百张截图时一次性建卡片+解码缩略图会冻界面。
+# 第一批立即建（打开就能看到内容），其余每次事件循环再补几张。
+GALLERY_FIRST_BATCH = 6
+GALLERY_BATCH = 6
 
 
 class _GalleryCard(QFrame):
@@ -135,11 +139,26 @@ class GalleryView(QWidget):
         self._resize_timer.setInterval(60)
         self._resize_timer.timeout.connect(self._relayout)
 
+        # 分批建卡片的定时器（0ms：让出一次事件循环，界面就不会卡）
+        self._build_timer = QTimer(self)
+        self._build_timer.setSingleShot(True)
+        self._build_timer.setInterval(0)
+        self._build_timer.timeout.connect(self._build_batch)
+        self._build = None            # 当前这轮布局的进度（列布局/列高/下标）
+        self._last_geom = None        # 上次排完的 (列数, 列宽)：宽高没变就不重排
+        self._last_count = -1
+        self._built_all = False
+
     # ---------- 数据 ----------
     def set_items(self, items: list):
-        """items: [{idx, title, thumb(QPixmap), size(str), created(str)}, ...]"""
+        """items: [{idx, title, thumb/thumb_fn, size(str), created(str)}, ...]
+
+        thumb 可以是现成的 QPixmap；更推荐 thumb_fn（无参可调用）——
+        缩略图在分批建卡片时才解码，上百张截图也不会卡在打开那一帧。
+        """
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
+        self._last_geom = None        # 数据变了：强制重排
         self._relayout()
 
     def item_count(self) -> int:
@@ -168,7 +187,12 @@ class GalleryView(QWidget):
         self._resize_timer.start()
 
     def relayout_now(self):
-        """立即按当前宽度重排（测试/需要精确时机时用；平时走去抖定时器）。"""
+        """立即按当前宽度重排（测试/需要精确时机时用；平时走去抖定时器）。
+
+        正在分批加载时直接返回：打断重来等于把已经解好的缩略图扔掉重做。
+        """
+        if self._build is not None and not self._built_all:
+            return
         self._relayout()
 
     def _clear_columns(self):
@@ -182,21 +206,32 @@ class GalleryView(QWidget):
                 w.deleteLater()
 
     def _relayout(self):
-        self._clear_columns()
+        avail = max(1, self.scroll.viewport().width())
         if not self._items:
+            self._build_timer.stop()
+            self._build = None
+            self._clear_columns()
             self.scroll.hide()
             self.empty.show()
             return
-        self.empty.hide()
-        self.scroll.show()
-
-        avail = max(1, self.scroll.viewport().width())
         cols = max(1, (avail + GALLERY_GAP) // (GALLERY_MIN_W + GALLERY_GAP))
         cols = min(cols, len(self._items))
         col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
-        img_w = max(20, col_w - 2 * GALLERY_PAD)
+        geom = (cols, col_w)
+        # 宽度只差几个像素时列数/列宽都没变：卡片不用全部重建
+        if (geom == self._last_geom and self._built_all
+                and len(self._items) == self._last_count):
+            return
 
-        col_layouts, col_heights = [], []
+        self.empty.hide()
+        self.scroll.show()
+        self._build_timer.stop()
+        self._clear_columns()
+        self._build = None
+        self._built_all = False
+
+        img_w = max(20, col_w - 2 * GALLERY_PAD)
+        col_layouts = []
         for _ in range(cols):
             w = QWidget()
             lay = QVBoxLayout(w)
@@ -205,17 +240,44 @@ class GalleryView(QWidget):
             lay.addStretch(1)
             self.cols_box.addWidget(w, 1)
             col_layouts.append(lay)
-            col_heights.append(0)
+        self.cols_box.addStretch(1)
 
-        for item in self._items:
-            thumb = item.get("thumb")
-            thumb = thumb if isinstance(thumb, QPixmap) else QPixmap()
+        self._build = {"layouts": col_layouts, "heights": [0] * cols,
+                       "index": 0, "cols": cols, "img_w": img_w}
+        self._last_geom = geom
+        self._last_count = len(self._items)
+        # 先立即建一批，用户马上能看到内容；剩下的分帧补
+        self._build_batch(GALLERY_FIRST_BATCH)
+
+    def _build_batch(self, limit: int = GALLERY_BATCH):
+        """建最多 limit 张卡片就返回，剩下的排队下一帧（避免大图集卡顿）。"""
+        st = self._build
+        if st is None:
+            return
+        cols = st["cols"]
+        layouts = st["layouts"]
+        heights = st["heights"]
+        img_w = st["img_w"]
+        while st["index"] < len(self._items) and limit > 0:
+            item = self._items[st["index"]]
+            st["index"] += 1
+            limit -= 1
+            thumb = None
+            fn = item.get("thumb_fn")
+            if callable(fn):
+                try:
+                    thumb = fn()
+                except Exception:              # noqa: BLE001
+                    thumb = None
+            if not isinstance(thumb, QPixmap):
+                raw = item.get("thumb")
+                thumb = raw if isinstance(raw, QPixmap) else QPixmap()
             if not thumb.isNull() and thumb.width() > 0:
                 img_h = max(1, round(img_w * thumb.height() / thumb.width()))
                 shown = thumb.scaled(img_w, img_h, Qt.KeepAspectRatio,
                                      Qt.SmoothTransformation)
             else:
-                img_h = round(img_w * 9 / 16)      # 没有缩略图：占个 16:9 空位
+                img_h = round(img_w * 9 / 16)  # 没有缩略图：占个 16:9 空位
                 shown = QPixmap()
             card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
                                 shown, item.get("size", ""),
@@ -224,11 +286,19 @@ class GalleryView(QWidget):
             card.setFixedHeight(img_h + GALLERY_FOOTER_H)
             card.activated.connect(self.activated)
             # 瀑布流：放进当前最矮的一列
-            col = min(range(cols), key=lambda i: col_heights[i])
-            col_layouts[col].insertWidget(col_layouts[col].count() - 1, card)
-            col_heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+            col = min(range(cols), key=lambda i: heights[i])
+            layouts[col].insertWidget(layouts[col].count() - 1, card)
+            heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+        if st["index"] >= len(self._items):
+            self._built_all = True
+            self._build_timer.stop()
+        elif not self._build_timer.isActive():
+            self._build_timer.start(0)
 
-        self.cols_box.addStretch(1)
+    def stop_loading(self):
+        """停止分批建卡片（切回画布时别在后台继续解码缩略图）。"""
+        self._build_timer.stop()
+        self._build = None
 
     # ---------- 键盘 ----------
     def focus_first(self):

@@ -683,4 +683,5 @@ TABLE = {
     "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）": ("對比 GitHub 上的最新版本；有 git 就直接拉取，沒有則下载源碼包覆蓋（單檔案版替換自身）", "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)"),
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
+    "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
 }

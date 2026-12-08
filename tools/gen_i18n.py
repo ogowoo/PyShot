@@ -1142,6 +1142,8 @@ EN = {
     "Enter 确认 · Shift+Enter 换行 · Esc 取消":
         "Enter to confirm · Shift+Enter for newline · Esc to cancel",
     "选择文字字体": "Choose text font",
+    "切换不弹窗，大图集不卡":
+        "No pop-up on tab switch; large collections stay smooth",
     # ---- 更新机制（没 git 时走源码包）----
     "无法解析的版本号：{} / {}": "Cannot parse version numbers: {} / {}",
     "GitHub API 不可达：{}": "GitHub API unreachable: {}",
