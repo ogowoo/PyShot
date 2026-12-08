@@ -17,6 +17,7 @@ FILES = ["main.py", "snipper.py", "editor.py", "border.py", "watermark.py",
          "version.py",       # 版本主题等也在这里，别漏（否则英文界面会蹦中文）
          "style.py",         # 界面主题名/配色文案也在这里（别漏，否则主题菜单缺翻译）
          "gallery.py",       # 全部截图瀑布流预览的文案
+         "updater.py",       # 检查更新/应用更新的提示与失败原因
          "help_text.py", "helpwin.py", "hotkeyui.py"]   # 帮助正文/窗口/热键对话框
 CJK = re.compile(r"[\u4e00-\u9fff]")
 
@@ -220,6 +221,8 @@ EN = {
         "Themes, Quick Save, and Active-Window Capture",
     "全部截图瀑布流预览":
         "Waterfall Preview of All Screenshots",
+    "没装 git 也能更新":
+        "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
     "全部截图": "All Screenshots",
     "预览全部截图": "Preview All Screenshots",
@@ -1139,6 +1142,44 @@ EN = {
     "Enter 确认 · Shift+Enter 换行 · Esc 取消":
         "Enter to confirm · Shift+Enter for newline · Esc to cancel",
     "选择文字字体": "Choose text font",
+    # ---- 更新机制（没 git 时走源码包）----
+    "无法解析的版本号：{} / {}": "Cannot parse version numbers: {} / {}",
+    "GitHub API 不可达：{}": "GitHub API unreachable: {}",
+    "GitHub API 返回异常（不是列表）": "GitHub API returned something unexpected (not a list)",
+    "git 也不可用：{}": "git is not available either: {}",
+    "git ls-remote 失败：{}": "git ls-remote failed: {}",
+    "线上没有任何可识别的版本标签": "No recognizable version tags on the remote",
+    "本机版本号无法解析：{}": "Cannot parse the local version number: {}",
+    "下载单文件失败：{}": "Failed to download the single file: {}",
+    "下载内容太小（{} 字节），不像单文件版":
+        "Downloaded content is too small ({} bytes); this does not look like the single-file build",
+    "下载到的文件里找不到 APP_VERSION，拒绝替换":
+        "No APP_VERSION found in the downloaded file; refusing to replace",
+    "下载到的是旧版 {}（低于线上 {}），拒绝替换":
+        "Downloaded version {} is older than the remote {}; refusing to replace",
+    "版本号无法比较：{} vs {}": "Cannot compare versions: {} vs {}",
+    "下载的文件编译不过（多半是下载被截断）：{}":
+        "Downloaded file failed to compile (probably truncated): {}",
+    "无法写入 {}（没有写权限？）：{}": "Cannot write {} (no write permission?): {}",
+    "git 执行失败：{}": "Failed to run git: {}",
+    "git pull 退出码 {}": "git pull exited with code {}",
+    "下载源码包失败：{}": "Failed to download the source archive: {}",
+    "下载的源码包不是有效的 zip：{}": "The downloaded source archive is not a valid zip: {}",
+    "下载的源码包太小（{} 字节）": "Downloaded source archive is too small ({} bytes)",
+    "源码包里找不到 version.py，拒绝更新":
+        "No version.py found in the source archive; refusing to update",
+    "源码包版本 {} 低于线上 {}，拒绝更新":
+        "Source archive version {} is older than the remote {}; refusing to update",
+    "源码包格式异常（顶层目录不唯一）":
+        "Source archive layout is unexpected (multiple top-level folders)",
+    "源码包里没有可写的文件": "The source archive contains no files to write",
+    "已用源码包更新 {} 个文件": "Updated {} files from the source archive",
+    "旧文件已备份到：{}": "Old files backed up to: {}",
+    "本机没有 git 命令，.git 目录保持原样（可稍后手工同步）":
+        "No git command found on this machine; the .git folder is left untouched (sync it manually later)",
+    "下载源码包": "Download source archive",
+    "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）":
+        "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)",
 }
 
 

@@ -179,10 +179,110 @@ check("目标不可写 → 返回失败原因", not ok and bool(msg), msg[:70])
 
 updater.fetch_single_file = real_fetch
 
-# 源码树（非 git）旁置下载：写 PyShot-<版本>.py，不动原文件
-side = updater.write_sidecar(work / "PyShot.py", make_single("2.27"), "2.27")
-check("旁置文件命名为 PyShot-<版本>.py", side.name == "PyShot-2.27.py", side.name)
-check("旁置文件内容正确", 'APP_VERSION = "2.27"' in side.read_text(encoding="utf-8"))
+# ---------- 7) 没有 git 命令时的源码包更新 ----------
+import io
+import random
+import zipfile
+
+
+def _filler() -> bytes:
+    """不可压缩的填充（否则 zip 压完太小，会被容量校验拦下）。"""
+    return random.Random(42).randbytes(40000)
+
+
+def make_source_zip(version="2.29", extra=None) -> bytes:
+    """造一个 GitHub 风格的源码 zip（顶层目录 PyShot-main/）。"""
+    files = {
+        "version.py": f'APP_VERSION = "{version}"\n',
+        "main.py": "# main\nprint('new')\n",
+        "editor.py": "# editor\n",
+        "sub/helper.py": "# helper\n",
+    }
+    if extra:
+        files.update(extra)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in files.items():
+            zf.writestr(f"PyShot-main/{name}", text.encode("utf-8"))
+        zf.writestr("PyShot-main/filler.bin", _filler())
+    return buf.getvalue()
+
+
+_real_zip = updater.fetch_source_zip
+real_git_avail = updater.git_available
+real_mode_is_single, real_mode_is_git = updater.is_single_file, updater.is_git_checkout
+
+# —— update_mode：三种安装形态 ——
+updater.is_single_file = lambda: True
+check("单文件版 → single 模式", updater.update_mode() == "single")
+updater.is_single_file = lambda: False
+updater.is_git_checkout = lambda: True
+updater.git_available = lambda: True
+check("git 检出且有 git → git 模式", updater.update_mode() == "git")
+updater.git_available = lambda: False
+check("git 检出但没装 git → source 模式（关键修复）",
+      updater.update_mode() == "source")
+updater.is_git_checkout = lambda: False
+check("普通源码树 → source 模式", updater.update_mode() == "source")
+updater.is_single_file = real_mode_is_single
+updater.is_git_checkout = real_mode_is_git
+updater.git_available = real_git_avail
+
+# —— apply_source_update：成功覆盖 + 备份 + 防穿越 ——
+src_root = Path(tempfile.mkdtemp(prefix="pyshot_src_"))
+(src_root / "version.py").write_text('APP_VERSION = "2.28"\n', encoding="utf-8")
+(src_root / "main.py").write_text("# old main\n", encoding="utf-8")
+
+updater.fetch_source_zip = lambda timeout=120: make_source_zip(
+    "2.29", {"../../evil.txt": "pwned"})
+
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("源码包更新成功", ok, msg[:80])
+check("源码文件被覆盖",
+      "print('new')" in (src_root / "main.py").read_text(encoding="utf-8"))
+check("子目录文件也写入了", (src_root / "sub" / "helper.py").exists())
+check("版本文件更新", 'APP_VERSION = "2.29"' in
+      (src_root / "version.py").read_text(encoding="utf-8"))
+backups = list(src_root.glob(".update_backup_*"))
+check("旧文件已备份", len(backups) == 1, str([b.name for b in backups]))
+check("备份里是旧内容",
+      backups and "# old main" in
+      (backups[0] / "main.py").read_text(encoding="utf-8"))
+check("路径穿越被拦住", not (src_root.parent / "evil.txt").exists())
+
+# —— 版本更旧 → 拒绝 ——
+updater.fetch_source_zip = lambda timeout=120: make_source_zip("2.20")
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("源码包版本更旧 → 拒绝更新", not ok and "低于线上" in msg, msg[:60])
+
+# —— 包里没有 version.py → 拒绝 ——
+def _zip_without_version(timeout=120):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("PyShot-main/main.py", b"x")
+        zf.writestr("PyShot-main/filler.bin", _filler())
+    return buf.getvalue()
+updater.fetch_source_zip = _zip_without_version
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("缺 version.py → 拒绝更新", not ok and "version.py" in msg, msg[:60])
+
+# —— 不是 zip / 太小 / 网络失败 ——
+updater.fetch_source_zip = lambda timeout=120: b"not a zip" + _filler()
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("不是 zip → 明确报错", not ok and "zip" in msg, msg[:60])
+
+updater.fetch_source_zip = lambda timeout=120: b"tiny"
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("源码包太小 → 拒绝", not ok and "太小" in msg, msg[:60])
+
+
+def _boom_zip(timeout=120):
+    raise UpdaterError("下载源码包失败: no network")
+updater.fetch_source_zip = _boom_zip
+ok, msg = updater.apply_source_update("2.29", target=src_root)
+check("下载源码包失败 → 返回原因", not ok and "no network" in msg, msg[:60])
+
+updater.fetch_source_zip = _real_zip
 
 print()
 if failures:

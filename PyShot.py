@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.29 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.29.1 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：全部截图瀑布流预览
+本版主题：没装 git 也能更新
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -677,6 +677,36 @@ TABLE = {
     "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
     "没有可预览的截图": ("沒有可預覽的截圖", "No screenshots to preview"),
     "共 {} 张": ("共 {} 張", "{} screenshots"),
+    "无法解析的版本号：{} / {}": ("無法解析的版本號：{} / {}", "Cannot parse version numbers: {} / {}"),
+    "GitHub API 不可达：{}": ("GitHub API 不可達：{}", "GitHub API unreachable: {}"),
+    "GitHub API 返回异常（不是列表）": ("GitHub API 返回異常（不是列表）", "GitHub API returned something unexpected (not a list)"),
+    "git 也不可用：{}": ("git 也不可用：{}", "git is not available either: {}"),
+    "git ls-remote 失败：{}": ("git ls-remote 失敗：{}", "git ls-remote failed: {}"),
+    "线上没有任何可识别的版本标签": ("線上沒有任何可識别的版本標籤", "No recognizable version tags on the remote"),
+    "本机版本号无法解析：{}": ("本機版本號無法解析：{}", "Cannot parse the local version number: {}"),
+    "下载单文件失败：{}": ("下载單檔案失敗：{}", "Failed to download the single file: {}"),
+    "下载内容太小（{} 字节），不像单文件版": ("下载內容太小（{} 字節），不像單檔案版", "Downloaded content is too small ({} bytes); this does not look like the single-file build"),
+    "下载到的文件里找不到 APP_VERSION，拒绝替换": ("下载到的檔案裡找不到 APP_VERSION，拒绝替換", "No APP_VERSION found in the downloaded file; refusing to replace"),
+    "下载到的是旧版 {}（低于线上 {}），拒绝替换": ("下载到的是舊版 {}（低於線上 {}），拒绝替換", "Downloaded version {} is older than the remote {}; refusing to replace"),
+    "版本号无法比较：{} vs {}": ("版本號無法比較：{} vs {}", "Cannot compare versions: {} vs {}"),
+    "下载的文件编译不过（多半是下载被截断）：{}": ("下载的檔案編譯不過（多半是下载被截斷）：{}", "Downloaded file failed to compile (probably truncated): {}"),
+    "无法写入 {}（没有写权限？）：{}": ("無法寫入 {}（沒有寫权限？）：{}", "Cannot write {} (no write permission?): {}"),
+    "git 执行失败：{}": ("git 執行失敗：{}", "Failed to run git: {}"),
+    "git pull 退出码 {}": ("git pull 結束碼 {}", "git pull exited with code {}"),
+    "下载源码包失败：{}": ("下载源碼包失敗：{}", "Failed to download the source archive: {}"),
+    "下载的源码包不是有效的 zip：{}": ("下载的源碼包不是有效的 zip：{}", "The downloaded source archive is not a valid zip: {}"),
+    "下载的源码包太小（{} 字节）": ("下载的源碼包太小（{} 字節）", "Downloaded source archive is too small ({} bytes)"),
+    "源码包里找不到 version.py，拒绝更新": ("源碼包裡找不到 version.py，拒绝更新", "No version.py found in the source archive; refusing to update"),
+    "源码包版本 {} 低于线上 {}，拒绝更新": ("源碼包版本 {} 低於線上 {}，拒绝更新", "Source archive version {} is older than the remote {}; refusing to update"),
+    "源码包格式异常（顶层目录不唯一）": ("源碼包格式異常（顶層目錄不唯一）", "Source archive layout is unexpected (multiple top-level folders)"),
+    "源码包里没有可写的文件": ("源碼包裡沒有可寫的檔案", "The source archive contains no files to write"),
+    "已用源码包更新 {} 个文件": ("已用源碼包更新 {} 個檔案", "Updated {} files from the source archive"),
+    "旧文件已备份到：{}": ("舊檔案已備份到：{}", "Old files backed up to: {}"),
+    "本机没有 git 命令，.git 目录保持原样（可稍后手工同步）": ("本機沒有 git 命令，.git 目錄保持原樣（可稍後手工同步）", "No git command found on this machine; the .git folder is left untouched (sync it manually later)"),
+    "下载源码包": ("下载源碼包", "Download source archive"),
+    "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）": ("對比 GitHub 上的最新版本；有 git 就直接拉取，沒有則下载源碼包覆蓋（單檔案版替換自身）", "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)"),
+    "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
+
 }
 
 
@@ -1176,10 +1206,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29"
+APP_VERSION = "2.29.1"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "全部截图瀑布流预览"
+VERSION_TITLE = "没装 git 也能更新"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-08"
@@ -12933,7 +12963,7 @@ class EditorWindow(QMainWindow):
 # 来自 updater.py
 # ========================================================================
 # -*- coding: utf-8 -*-
-"""updater.py —— 检查更新 / 应用更新（纯标准库，Qt 无关，便于单独测试）。
+"""updater.py —— 检查更新 / 应用更新（纯标准库 + i18n，Qt 无关，便于单独测试）。
 
 机制
 ====
@@ -12943,23 +12973,27 @@ class EditorWindow(QMainWindow):
 - 本机版本 = version.py 里的 APP_VERSION（全项目唯一定义处，别另写一份）。
 - 版本比较：把 "2.9.2" / "2.25.1" 拆成数字元组逐段比。
   **不能按字符串比** —— "2.9.2" > "2.25.1"（按字符串）会把旧版当成新版。
-- 应用更新：
-  - 本目录是 git 检出（旁边有 .git）→ ``git pull --ff-only``；
-    ``--ff-only`` 保证只在能干净快进时动手，本地有改动/分叉就拒绝，
-    绝不会把用户的改动搅乱。
-  - 不是 git 检出（单文件版 / 手动解压的源码）→ 返回 False，
-    由调用方打开仓库页面让用户自己下载覆盖。
+- 应用更新（``update_mode()`` 决定走哪条路）：
+  - 单文件版（正在跑的 PyShot.py 旁边没有 .git）→ 下载 raw 单文件原子替换；
+  - git 检出 + 机器上**有 git 命令** → ``git pull --ff-only``（快进不了就拒绝）；
+  - **其余情况（没装 git / 手动解压的源码树）→ 下载仓库源码 zip 覆盖源码文件**
+    （覆盖前把旧文件备份到 .update_backup_<时间>/，无 git 也能升级）。
 
-本模块刻意**不 import Qt、不出现用户可见文案**：所有界面措辞都在
-main.py 里用 tr() 写，这里只返回结构化结果。
+本模块的用户可见文案都走 tr()（i18n 不依赖 Qt，可安全导入）；失败原因也
+尽量翻成人话，而不是甩一段异常栈。
 """
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
+
 
 
 
@@ -12999,7 +13033,7 @@ def compare_versions(a, b) -> int:
     ta = a if isinstance(a, tuple) else parse_version(str(a))
     tb = b if isinstance(b, tuple) else parse_version(str(b))
     if ta is None or tb is None:
-        raise UpdaterError(f"无法解析的版本号: {a!r} / {b!r}")
+        raise UpdaterError(tr("无法解析的版本号：{} / {}", a, b))
     n = max(len(ta), len(tb))
     ta += (0,) * (n - len(ta))
     tb += (0,) * (n - len(tb))
@@ -13016,9 +13050,9 @@ def _fetch_tags_via_api(timeout: int = HTTP_TIMEOUT) -> list:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.URLError as exc:
-        raise UpdaterError(f"GitHub API 不可达: {exc}") from exc
+        raise UpdaterError(tr("GitHub API 不可达：{}", exc)) from exc
     if not isinstance(data, list):
-        raise UpdaterError("GitHub API 返回异常（不是列表）")
+        raise UpdaterError(tr("GitHub API 返回异常（不是列表）"))
     return [item.get("name", "") for item in data if isinstance(item, dict)]
 
 
@@ -13029,9 +13063,9 @@ def _fetch_tags_via_git(timeout: int = HTTP_TIMEOUT) -> list:
             ["git", "ls-remote", "--tags", REPO_WEB_URL],
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise UpdaterError(f"git 也不可用: {exc}") from exc
+        raise UpdaterError(tr("git 也不可用：{}", exc)) from exc
     if out.returncode != 0:
-        raise UpdaterError(f"git ls-remote 失败: {out.stderr.strip()[:200]}")
+        raise UpdaterError(tr("git ls-remote 失败：{}", out.stderr.strip()[:200]))
     tags = []
     for line in out.stdout.splitlines():
         # 形如 "<sha>\trefs/tags/v2.25.1-qt^{}"（^{} 是解引用行，跳过）
@@ -13059,7 +13093,7 @@ def latest_remote(timeout: int = HTTP_TIMEOUT) -> dict:
         if best_ver is None or compare_versions(ver, best_ver) > 0:
             best_tag, best_ver = tag, ver
     if best_ver is None:
-        raise UpdaterError("线上没有任何可识别的版本标签")
+        raise UpdaterError(tr("线上没有任何可识别的版本标签"))
     return {"version": best_ver, "tag": best_tag}
 
 
@@ -13085,7 +13119,7 @@ def check_for_update(timeout: int = HTTP_TIMEOUT) -> dict:
     result["tag"] = info["tag"]
     cur = parse_version(APP_VERSION)
     if cur is None:
-        result["error"] = f"本机版本号无法解析: {APP_VERSION}"
+        result["error"] = tr("本机版本号无法解析：{}", APP_VERSION)
         return result
     result["available"] = compare_versions(info["version"], cur) > 0
     return result
@@ -13121,6 +13155,25 @@ def is_single_file() -> bool:
         and not is_git_checkout()
 
 
+def git_available() -> bool:
+    """机器上到底有没有 git 命令（有 .git 目录不等于装了 git）。"""
+    return shutil.which("git") is not None
+
+
+def update_mode() -> str:
+    """这次更新该走哪条路：single（单文件）/ git（有 git 的检出）/ source。
+
+    source = 没 git 命令、或源码树根本没有 .git：下载源码 zip 覆盖。
+    为什么不能只看 is_git_checkout()：用户反馈过"有 .git 但机器上没 git
+    命令"，走 git pull 直接失败，更新不了。
+    """
+    if is_single_file():
+        return "single"
+    if is_git_checkout() and git_available():
+        return "git"
+    return "source"
+
+
 def fetch_single_file(timeout: int = HTTP_TIMEOUT) -> bytes:
     """从仓库 raw 地址下载最新单文件（失败抛 UpdaterError）。"""
     req = urllib.request.Request(
@@ -13129,7 +13182,7 @@ def fetch_single_file(timeout: int = HTTP_TIMEOUT) -> bytes:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.URLError as exc:
-        raise UpdaterError(f"下载单文件失败: {exc}") from exc
+        raise UpdaterError(tr("下载单文件失败：{}", exc)) from exc
 
 
 def single_file_version(data) -> tuple:
@@ -13141,10 +13194,133 @@ def single_file_version(data) -> tuple:
 
 
 def write_sidecar(target: Path, data: bytes, version=None) -> Path:
-    """把下载到的新版写到 target 旁边，不动现有文件（源码树/无写权限时用）。"""
+    """把下载到的新版写到 target 旁边，不动现有文件（单文件版的备份用）。"""
     dest = target.parent / f"{target.stem}-{version or 'new'}{target.suffix}"
     dest.write_bytes(data)
     return dest
+
+
+# ---------------------------------------------------------------- 源码包更新
+# 没有 git 命令时的升级方式：从 GitHub 下载 main 分支的 zip，校验版本后
+# 覆盖源码文件（GitHub 的 codeload 直接返回 zip，不经过 HTML 页面）。
+SOURCE_ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/main"
+MIN_SOURCE_BYTES = 30 * 1024        # 源码包肯定比这大；太小说明是错误页
+
+
+def fetch_source_zip(timeout: int = HTTP_TIMEOUT) -> bytes:
+    """下载仓库 main 分支源码 zip（失败抛 UpdaterError）。"""
+    req = urllib.request.Request(
+        SOURCE_ZIP_URL, headers={"User-Agent": "pyshot-updater"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.URLError as exc:
+        raise UpdaterError(tr("下载源码包失败：{}", exc)) from exc
+
+
+def _open_zip(data: bytes):
+    """打开内存里的 zip，返回 (zf, 文件名列表)；坏包转成 UpdaterError。"""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise UpdaterError(tr("下载的源码包不是有效的 zip：{}", exc)) from exc
+    return zf, [n for n in zf.namelist() if not n.endswith("/")]
+
+
+def source_zip_version(data: bytes) -> tuple:
+    """从源码 zip 里读 version.py 的 APP_VERSION（拿不到返回 None）。"""
+    try:
+        zf, names = _open_zip(data)
+    except UpdaterError:
+        return None
+    with zf:
+        for name in names:
+            if Path(name).name == "version.py" and name.count("/") == 1:
+                text = zf.read(name).decode("utf-8", "replace")
+                m = _VERSION_ASSIGN_RE.search(text)
+                return parse_version(m.group(1)) if m else None
+    return None
+
+
+def apply_source_update(expected_version: str = "", timeout: int = 120,
+                        target=None) -> tuple:
+    """源码树更新（没装 git / 不是 git 检出时）：下载 zip 覆盖源码文件。
+
+    返回 (ok, message)：ok=False 时 message 是失败原因。
+    安全措施：
+      - 校验版本：zip 里 version.py 的 APP_VERSION 不能低于线上最新，
+        防止"下到旧包把新版盖回去"；
+      - 路径穿越防护：绝对路径 / .. 一律跳过；
+      - 覆盖前把将被替换的旧文件备份到 ``.update_backup_<时间>/``。
+    """
+    dest = Path(target).resolve() if target else app_root()
+    try:
+        data = fetch_source_zip(timeout)
+    except UpdaterError as exc:
+        return False, str(exc)
+    if len(data) < MIN_SOURCE_BYTES:
+        return False, tr("下载的源码包太小（{} 字节）", len(data))
+    try:
+        zf, names = _open_zip(data)
+    except UpdaterError as exc:
+        return False, str(exc)
+    try:
+        ver = source_zip_version(data)
+        if ver is None:
+            return False, tr("源码包里找不到 version.py，拒绝更新")
+        if expected_version:
+            try:
+                if compare_versions(ver, expected_version) < 0:
+                    return False, tr("源码包版本 {} 低于线上 {}，拒绝更新",
+                                     ".".join(map(str, ver)), expected_version)
+            except UpdaterError:
+                return False, tr("版本号无法比较：{} vs {}", ver,
+                                 expected_version)
+        tops = {n.split("/", 1)[0] for n in names if "/" in n}
+        if len(tops) != 1:
+            return False, tr("源码包格式异常（顶层目录不唯一）")
+        backup_dir = dest / f".update_backup_{time.strftime('%Y%m%d-%H%M%S')}"
+        written, backed = 0, 0
+        for name in names:
+            parts = name.split("/")
+            if len(parts) < 2:
+                continue
+            rel = Path(*parts[1:])
+            if rel.is_absolute() or ".." in rel.parts:
+                continue                       # 防路径穿越
+            out = (dest / rel).resolve()
+            try:
+                out.relative_to(dest)
+            except ValueError:
+                continue
+            try:
+                payload = zf.read(name)
+            except Exception:                  # noqa: BLE001
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            if out.exists():
+                bp = backup_dir / rel
+                try:
+                    bp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(out, bp)
+                    backed += 1
+                except OSError:
+                    pass
+            try:
+                out.write_bytes(payload)
+            except OSError as exc:
+                return False, tr("无法写入 {}（没有写权限？）：{}", out, exc)
+            written += 1
+    finally:
+        zf.close()
+    if not written:
+        return False, tr("源码包里没有可写的文件")
+    msg = tr("已用源码包更新 {} 个文件", written)
+    if backed:
+        msg += "；" + tr("旧文件已备份到：{}", backup_dir)
+    if is_git_checkout():
+        msg += "；" + tr("本机没有 git 命令，.git 目录保持原样（可稍后手工同步）")
+    return True, msg
 
 
 def apply_single_file_update(expected_version: str = "", timeout: int = 120,
@@ -13165,21 +13341,21 @@ def apply_single_file_update(expected_version: str = "", timeout: int = 120,
     except UpdaterError as exc:
         return False, str(exc)
     if len(data) < MIN_SINGLE_BYTES:
-        return False, f"下载内容太小（{len(data)} 字节），不像单文件版"
+        return False, tr("下载内容太小（{} 字节），不像单文件版", len(data))
     ver = single_file_version(data)
     if ver is None:
-        return False, "下载到的文件里找不到 APP_VERSION，拒绝替换"
+        return False, tr("下载到的文件里找不到 APP_VERSION，拒绝替换")
     if expected_version:
         try:
             if compare_versions(ver, expected_version) < 0:
-                return False, (f"下载到的是旧版 {'.'.join(map(str, ver))} "
-                               f"（低于线上 {expected_version}），拒绝替换")
+                return False, tr("下载到的是旧版 {}（低于线上 {}），拒绝替换",
+                                 ".".join(map(str, ver)), expected_version)
         except UpdaterError:
-            return False, f"版本号无法比较: {ver!r} vs {expected_version!r}"
+            return False, tr("版本号无法比较：{} vs {}", ver, expected_version)
     try:
         compile(data.decode("utf-8", "replace"), str(dest), "exec")
     except SyntaxError as exc:
-        return False, f"下载的文件编译不过（多半是下载被截断）：{exc}"
+        return False, tr("下载的文件编译不过（多半是下载被截断）：{}", exc)
     tmp = dest.with_name(dest.name + ".new")
     try:
         tmp.write_bytes(data)
@@ -13189,7 +13365,7 @@ def apply_single_file_update(expected_version: str = "", timeout: int = 120,
             tmp.unlink()
         except OSError:
             pass
-        return False, f"无法写入 {dest}（没有写权限？）：{exc}"
+        return False, tr("无法写入 {}（没有写权限？）：{}", dest, exc)
     return True, str(dest)
 
 
@@ -13206,10 +13382,10 @@ def git_pull(root=None, timeout: int = 120) -> tuple:
             ["git", "pull", "--ff-only"], cwd=str(root),
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"git 执行失败: {exc}"
+        return False, tr("git 执行失败：{}", exc)
     text = (out.stdout + ("\n" + out.stderr if out.stderr else "")).strip()
     if out.returncode != 0:
-        return False, text or f"git pull 退出码 {out.returncode}"
+        return False, text or tr("git pull 退出码 {}", out.returncode)
     return True, text
 
 
@@ -13583,10 +13759,10 @@ class GitPullThread(QThread):
 
 
 class SelfUpdateThread(QThread):
-    """后台给非 git 检出（单文件版 / 源码树）下载新版，不冻界面。
+    """后台给非 git 更新方式下载新版，不冻界面。
 
-    mode="single"  → 下载后**替换正在运行的 PyShot.py**（单文件版自更新）
-    mode="sidecar" → 只把新版写到旁边（源码树不是 git 检出时，别动用户源码）
+    mode="single" → 下载后**替换正在运行的 PyShot.py**（单文件版自更新）
+    mode="source" → 下载源码 zip 覆盖源码文件（没装 git / 不是 git 检出）
     """
 
     done = Signal(bool, str, str)      # ok, message, mode
@@ -13602,11 +13778,7 @@ class SelfUpdateThread(QThread):
             if self._mode == "single":
                 ok, msg = apply_single_file_update(self._expected)
             else:
-                data = fetch_single_file()
-                ver = single_file_version(data)
-                dest = write_sidecar(app_root() / "PyShot.py", data,
-                                     ".".join(map(str, ver)) if ver else "new")
-                ok, msg = True, str(dest)
+                ok, msg = apply_source_update(self._expected)
             self.done.emit(ok, msg, self._mode)
         except Exception as exc:                       # noqa: BLE001
             self.done.emit(False, repr(exc), self._mode)
@@ -14126,8 +14298,8 @@ class PyShotApp(QObject):
         # ---------- 更新 ----------
         act_update = QAction(make_menu_icon("refresh"), tr("检查更新…"), self.app)
         act_update.setToolTip(
-            tr("对比 GitHub 上的最新版本；git 检出直接拉取，"
-               "单文件版下载覆盖自身"))
+            tr("对比 GitHub 上的最新版本；有 git 就直接拉取，"
+               "没有则下载源码包覆盖（单文件版替换自身）"))
         act_update.triggered.connect(
             lambda checked=False: self.check_updates(manual=True))
         menu.addAction(act_update)
@@ -15133,6 +15305,7 @@ class PyShotApp(QObject):
                             "右键托盘图标 → 检查更新… 即可升级。", latest, cur))
             return
 
+        mode = update_mode()
         box = QMessageBox(QMessageBox.Information, tr("发现新版本"),
                           tr("发现新版本 v{}（当前 v{}）。\n\n要现在更新吗？",
                              latest, cur),
@@ -15141,39 +15314,22 @@ class PyShotApp(QObject):
         box.setDefaultButton(QMessageBox.Yes)
         if box.exec() != QMessageBox.Yes:
             return
-        if is_git_checkout():
+        if mode == "git":
             QApplication.setOverrideCursor(Qt.WaitCursor)
             self._pull_thread = GitPullThread(self)
             self._pull_thread.done.connect(
                 lambda ok, msg: self._on_update_applied(
                     ok, msg, latest, tr("git pull")))
             self._pull_thread.start()
-        elif is_single_file():
-            # 单文件版自更新：下载仓库里的 PyShot.py 覆盖自己，校验版本后替换
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            self._apply_thread = SelfUpdateThread("single", latest, self)
-            self._apply_thread.done.connect(
-                lambda ok, msg, mode: self._on_update_applied(
-                    ok, msg, latest, tr("下载新版本")))
-            self._apply_thread.start()
-        else:
-            # 源码树、但不是 git 检出：别动用户的源码，把新版单文件下到旁边
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            self._apply_thread = SelfUpdateThread("sidecar", latest, self)
-            self._apply_thread.done.connect(
-                lambda ok, msg, mode: self._on_sidecar_done(ok, msg))
-            self._apply_thread.start()
-
-    def _on_sidecar_done(self, ok: bool, msg: str):
-        QApplication.restoreOverrideCursor()
-        if not ok:
-            self._msg_box("warning", tr("更新失败"),
-                          tr("下载失败：\n{}\n\n"
-                             "请检查网络或写权限，或手动到项目页面下载。", msg))
             return
-        self._msg_box("info", tr("更新完成"),
-                      tr("已把新版单文件下载到：\n{}\n"
-                         "双击运行它即可（现有源码没动）。", msg))
+        # single：下载单文件覆盖自己；source：没有 git 命令/不是检出 →
+        # 下载源码 zip 覆盖源码文件（覆盖前自动备份）
+        how = tr("下载新版本") if mode == "single" else tr("下载源码包")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self._apply_thread = SelfUpdateThread(mode, latest, self)
+        self._apply_thread.done.connect(
+            lambda ok, msg, m: self._on_update_applied(ok, msg, latest, how))
+        self._apply_thread.start()
 
     def _on_update_applied(self, ok: bool, msg: str, latest: str, how: str):
         QApplication.restoreOverrideCursor()

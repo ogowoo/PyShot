@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""updater.py —— 检查更新 / 应用更新（纯标准库，Qt 无关，便于单独测试）。
+"""updater.py —— 检查更新 / 应用更新（纯标准库 + i18n，Qt 无关，便于单独测试）。
 
 机制
 ====
@@ -9,24 +9,28 @@
 - 本机版本 = version.py 里的 APP_VERSION（全项目唯一定义处，别另写一份）。
 - 版本比较：把 "2.9.2" / "2.25.1" 拆成数字元组逐段比。
   **不能按字符串比** —— "2.9.2" > "2.25.1"（按字符串）会把旧版当成新版。
-- 应用更新：
-  - 本目录是 git 检出（旁边有 .git）→ ``git pull --ff-only``；
-    ``--ff-only`` 保证只在能干净快进时动手，本地有改动/分叉就拒绝，
-    绝不会把用户的改动搅乱。
-  - 不是 git 检出（单文件版 / 手动解压的源码）→ 返回 False，
-    由调用方打开仓库页面让用户自己下载覆盖。
+- 应用更新（``update_mode()`` 决定走哪条路）：
+  - 单文件版（正在跑的 PyShot.py 旁边没有 .git）→ 下载 raw 单文件原子替换；
+  - git 检出 + 机器上**有 git 命令** → ``git pull --ff-only``（快进不了就拒绝）；
+  - **其余情况（没装 git / 手动解压的源码树）→ 下载仓库源码 zip 覆盖源码文件**
+    （覆盖前把旧文件备份到 .update_backup_<时间>/，无 git 也能升级）。
 
-本模块刻意**不 import Qt、不出现用户可见文案**：所有界面措辞都在
-main.py 里用 tr() 写，这里只返回结构化结果。
+本模块的用户可见文案都走 tr()（i18n 不依赖 Qt，可安全导入）；失败原因也
+尽量翻成人话，而不是甩一段异常栈。
 """
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
+from i18n import tr
 from version import APP_VERSION
 
 REPO = "ogowoo/pyshot"
@@ -65,7 +69,7 @@ def compare_versions(a, b) -> int:
     ta = a if isinstance(a, tuple) else parse_version(str(a))
     tb = b if isinstance(b, tuple) else parse_version(str(b))
     if ta is None or tb is None:
-        raise UpdaterError(f"无法解析的版本号: {a!r} / {b!r}")
+        raise UpdaterError(tr("无法解析的版本号：{} / {}", a, b))
     n = max(len(ta), len(tb))
     ta += (0,) * (n - len(ta))
     tb += (0,) * (n - len(tb))
@@ -82,9 +86,9 @@ def _fetch_tags_via_api(timeout: int = HTTP_TIMEOUT) -> list:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.URLError as exc:
-        raise UpdaterError(f"GitHub API 不可达: {exc}") from exc
+        raise UpdaterError(tr("GitHub API 不可达：{}", exc)) from exc
     if not isinstance(data, list):
-        raise UpdaterError("GitHub API 返回异常（不是列表）")
+        raise UpdaterError(tr("GitHub API 返回异常（不是列表）"))
     return [item.get("name", "") for item in data if isinstance(item, dict)]
 
 
@@ -95,9 +99,9 @@ def _fetch_tags_via_git(timeout: int = HTTP_TIMEOUT) -> list:
             ["git", "ls-remote", "--tags", REPO_WEB_URL],
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise UpdaterError(f"git 也不可用: {exc}") from exc
+        raise UpdaterError(tr("git 也不可用：{}", exc)) from exc
     if out.returncode != 0:
-        raise UpdaterError(f"git ls-remote 失败: {out.stderr.strip()[:200]}")
+        raise UpdaterError(tr("git ls-remote 失败：{}", out.stderr.strip()[:200]))
     tags = []
     for line in out.stdout.splitlines():
         # 形如 "<sha>\trefs/tags/v2.25.1-qt^{}"（^{} 是解引用行，跳过）
@@ -125,7 +129,7 @@ def latest_remote(timeout: int = HTTP_TIMEOUT) -> dict:
         if best_ver is None or compare_versions(ver, best_ver) > 0:
             best_tag, best_ver = tag, ver
     if best_ver is None:
-        raise UpdaterError("线上没有任何可识别的版本标签")
+        raise UpdaterError(tr("线上没有任何可识别的版本标签"))
     return {"version": best_ver, "tag": best_tag}
 
 
@@ -151,7 +155,7 @@ def check_for_update(timeout: int = HTTP_TIMEOUT) -> dict:
     result["tag"] = info["tag"]
     cur = parse_version(APP_VERSION)
     if cur is None:
-        result["error"] = f"本机版本号无法解析: {APP_VERSION}"
+        result["error"] = tr("本机版本号无法解析：{}", APP_VERSION)
         return result
     result["available"] = compare_versions(info["version"], cur) > 0
     return result
@@ -187,6 +191,25 @@ def is_single_file() -> bool:
         and not is_git_checkout()
 
 
+def git_available() -> bool:
+    """机器上到底有没有 git 命令（有 .git 目录不等于装了 git）。"""
+    return shutil.which("git") is not None
+
+
+def update_mode() -> str:
+    """这次更新该走哪条路：single（单文件）/ git（有 git 的检出）/ source。
+
+    source = 没 git 命令、或源码树根本没有 .git：下载源码 zip 覆盖。
+    为什么不能只看 is_git_checkout()：用户反馈过"有 .git 但机器上没 git
+    命令"，走 git pull 直接失败，更新不了。
+    """
+    if is_single_file():
+        return "single"
+    if is_git_checkout() and git_available():
+        return "git"
+    return "source"
+
+
 def fetch_single_file(timeout: int = HTTP_TIMEOUT) -> bytes:
     """从仓库 raw 地址下载最新单文件（失败抛 UpdaterError）。"""
     req = urllib.request.Request(
@@ -195,7 +218,7 @@ def fetch_single_file(timeout: int = HTTP_TIMEOUT) -> bytes:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.URLError as exc:
-        raise UpdaterError(f"下载单文件失败: {exc}") from exc
+        raise UpdaterError(tr("下载单文件失败：{}", exc)) from exc
 
 
 def single_file_version(data) -> tuple:
@@ -207,10 +230,133 @@ def single_file_version(data) -> tuple:
 
 
 def write_sidecar(target: Path, data: bytes, version=None) -> Path:
-    """把下载到的新版写到 target 旁边，不动现有文件（源码树/无写权限时用）。"""
+    """把下载到的新版写到 target 旁边，不动现有文件（单文件版的备份用）。"""
     dest = target.parent / f"{target.stem}-{version or 'new'}{target.suffix}"
     dest.write_bytes(data)
     return dest
+
+
+# ---------------------------------------------------------------- 源码包更新
+# 没有 git 命令时的升级方式：从 GitHub 下载 main 分支的 zip，校验版本后
+# 覆盖源码文件（GitHub 的 codeload 直接返回 zip，不经过 HTML 页面）。
+SOURCE_ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/main"
+MIN_SOURCE_BYTES = 30 * 1024        # 源码包肯定比这大；太小说明是错误页
+
+
+def fetch_source_zip(timeout: int = HTTP_TIMEOUT) -> bytes:
+    """下载仓库 main 分支源码 zip（失败抛 UpdaterError）。"""
+    req = urllib.request.Request(
+        SOURCE_ZIP_URL, headers={"User-Agent": "pyshot-updater"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.URLError as exc:
+        raise UpdaterError(tr("下载源码包失败：{}", exc)) from exc
+
+
+def _open_zip(data: bytes):
+    """打开内存里的 zip，返回 (zf, 文件名列表)；坏包转成 UpdaterError。"""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise UpdaterError(tr("下载的源码包不是有效的 zip：{}", exc)) from exc
+    return zf, [n for n in zf.namelist() if not n.endswith("/")]
+
+
+def source_zip_version(data: bytes) -> tuple:
+    """从源码 zip 里读 version.py 的 APP_VERSION（拿不到返回 None）。"""
+    try:
+        zf, names = _open_zip(data)
+    except UpdaterError:
+        return None
+    with zf:
+        for name in names:
+            if Path(name).name == "version.py" and name.count("/") == 1:
+                text = zf.read(name).decode("utf-8", "replace")
+                m = _VERSION_ASSIGN_RE.search(text)
+                return parse_version(m.group(1)) if m else None
+    return None
+
+
+def apply_source_update(expected_version: str = "", timeout: int = 120,
+                        target=None) -> tuple:
+    """源码树更新（没装 git / 不是 git 检出时）：下载 zip 覆盖源码文件。
+
+    返回 (ok, message)：ok=False 时 message 是失败原因。
+    安全措施：
+      - 校验版本：zip 里 version.py 的 APP_VERSION 不能低于线上最新，
+        防止"下到旧包把新版盖回去"；
+      - 路径穿越防护：绝对路径 / .. 一律跳过；
+      - 覆盖前把将被替换的旧文件备份到 ``.update_backup_<时间>/``。
+    """
+    dest = Path(target).resolve() if target else app_root()
+    try:
+        data = fetch_source_zip(timeout)
+    except UpdaterError as exc:
+        return False, str(exc)
+    if len(data) < MIN_SOURCE_BYTES:
+        return False, tr("下载的源码包太小（{} 字节）", len(data))
+    try:
+        zf, names = _open_zip(data)
+    except UpdaterError as exc:
+        return False, str(exc)
+    try:
+        ver = source_zip_version(data)
+        if ver is None:
+            return False, tr("源码包里找不到 version.py，拒绝更新")
+        if expected_version:
+            try:
+                if compare_versions(ver, expected_version) < 0:
+                    return False, tr("源码包版本 {} 低于线上 {}，拒绝更新",
+                                     ".".join(map(str, ver)), expected_version)
+            except UpdaterError:
+                return False, tr("版本号无法比较：{} vs {}", ver,
+                                 expected_version)
+        tops = {n.split("/", 1)[0] for n in names if "/" in n}
+        if len(tops) != 1:
+            return False, tr("源码包格式异常（顶层目录不唯一）")
+        backup_dir = dest / f".update_backup_{time.strftime('%Y%m%d-%H%M%S')}"
+        written, backed = 0, 0
+        for name in names:
+            parts = name.split("/")
+            if len(parts) < 2:
+                continue
+            rel = Path(*parts[1:])
+            if rel.is_absolute() or ".." in rel.parts:
+                continue                       # 防路径穿越
+            out = (dest / rel).resolve()
+            try:
+                out.relative_to(dest)
+            except ValueError:
+                continue
+            try:
+                payload = zf.read(name)
+            except Exception:                  # noqa: BLE001
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            if out.exists():
+                bp = backup_dir / rel
+                try:
+                    bp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(out, bp)
+                    backed += 1
+                except OSError:
+                    pass
+            try:
+                out.write_bytes(payload)
+            except OSError as exc:
+                return False, tr("无法写入 {}（没有写权限？）：{}", out, exc)
+            written += 1
+    finally:
+        zf.close()
+    if not written:
+        return False, tr("源码包里没有可写的文件")
+    msg = tr("已用源码包更新 {} 个文件", written)
+    if backed:
+        msg += "；" + tr("旧文件已备份到：{}", backup_dir)
+    if is_git_checkout():
+        msg += "；" + tr("本机没有 git 命令，.git 目录保持原样（可稍后手工同步）")
+    return True, msg
 
 
 def apply_single_file_update(expected_version: str = "", timeout: int = 120,
@@ -231,21 +377,21 @@ def apply_single_file_update(expected_version: str = "", timeout: int = 120,
     except UpdaterError as exc:
         return False, str(exc)
     if len(data) < MIN_SINGLE_BYTES:
-        return False, f"下载内容太小（{len(data)} 字节），不像单文件版"
+        return False, tr("下载内容太小（{} 字节），不像单文件版", len(data))
     ver = single_file_version(data)
     if ver is None:
-        return False, "下载到的文件里找不到 APP_VERSION，拒绝替换"
+        return False, tr("下载到的文件里找不到 APP_VERSION，拒绝替换")
     if expected_version:
         try:
             if compare_versions(ver, expected_version) < 0:
-                return False, (f"下载到的是旧版 {'.'.join(map(str, ver))} "
-                               f"（低于线上 {expected_version}），拒绝替换")
+                return False, tr("下载到的是旧版 {}（低于线上 {}），拒绝替换",
+                                 ".".join(map(str, ver)), expected_version)
         except UpdaterError:
-            return False, f"版本号无法比较: {ver!r} vs {expected_version!r}"
+            return False, tr("版本号无法比较：{} vs {}", ver, expected_version)
     try:
         compile(data.decode("utf-8", "replace"), str(dest), "exec")
     except SyntaxError as exc:
-        return False, f"下载的文件编译不过（多半是下载被截断）：{exc}"
+        return False, tr("下载的文件编译不过（多半是下载被截断）：{}", exc)
     tmp = dest.with_name(dest.name + ".new")
     try:
         tmp.write_bytes(data)
@@ -255,7 +401,7 @@ def apply_single_file_update(expected_version: str = "", timeout: int = 120,
             tmp.unlink()
         except OSError:
             pass
-        return False, f"无法写入 {dest}（没有写权限？）：{exc}"
+        return False, tr("无法写入 {}（没有写权限？）：{}", dest, exc)
     return True, str(dest)
 
 
@@ -272,10 +418,10 @@ def git_pull(root=None, timeout: int = 120) -> tuple:
             ["git", "pull", "--ff-only"], cwd=str(root),
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"git 执行失败: {exc}"
+        return False, tr("git 执行失败：{}", exc)
     text = (out.stdout + ("\n" + out.stderr if out.stderr else "")).strip()
     if out.returncode != 0:
-        return False, text or f"git pull 退出码 {out.returncode}"
+        return False, text or tr("git pull 退出码 {}", out.returncode)
     return True, text
 
 
