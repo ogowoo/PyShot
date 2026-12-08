@@ -2447,12 +2447,10 @@ class EditorWindow(QMainWindow):
         if self.tabs.count() == 0:
             return
         self._gallery_mode = True
-        # 先把预览页切出来（拿到真实宽度），再喂数据/排版；否则第一次算列数时
-        # viewport 还没尺寸，会只排出一列。
+        # 先把预览页切出来（拿到真实宽度），数据在下一帧按真实列数排好
         self.stack.setCurrentWidget(self.gallery)
         self.gallery.show()
         self._refresh_gallery()
-        self.gallery.relayout_now()
         self.gallery.focus_first()
 
     def close_gallery(self):

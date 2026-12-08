@@ -684,4 +684,5 @@ TABLE = {
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
+    "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
 }

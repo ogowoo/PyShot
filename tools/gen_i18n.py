@@ -1144,6 +1144,8 @@ EN = {
     "选择文字字体": "Choose text font",
     "切换不弹窗，大图集不卡":
         "No pop-up on tab switch; large collections stay smooth",
+    "打开预览不再跳一下":
+        "No more layout jump when opening the gallery",
     # ---- 更新机制（没 git 时走源码包）----
     "无法解析的版本号：{} / {}": "Cannot parse version numbers: {} / {}",
     "GitHub API 不可达：{}": "GitHub API unreachable: {}",

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.29.2 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.29.3 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：切换不弹窗，大图集不卡
+本版主题：打开预览不再跳一下
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -708,6 +708,7 @@ TABLE = {
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
+    "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
 }
 
 
@@ -1207,10 +1208,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29.2"
+APP_VERSION = "2.29.3"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "切换不弹窗，大图集不卡"
+VERSION_TITLE = "打开预览不再跳一下"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-08"
@@ -5866,6 +5867,9 @@ class GalleryView(QWidget):
         self.scroll.setObjectName("galleryScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 滚动条常驻：否则"内容变多 → 滚动条出现 → 视口变窄 → 重新分列"，
+        # 打开预览时会明显跳一下（卡片整体挪位）。
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.inner = QWidget()
         self.inner.setObjectName("galleryInner")
         self.cols_box = QHBoxLayout(self.inner)
@@ -5902,11 +5906,15 @@ class GalleryView(QWidget):
 
         thumb 可以是现成的 QPixmap；更推荐 thumb_fn（无参可调用）——
         缩略图在分批建卡片时才解码，上百张截图也不会卡在打开那一帧。
+
+        排版**延后到下一帧**：刚 set_items 时 viewport 宽度往往还没定下来
+        （尤其从菜单打开预览那一瞬间），先排一次再按真实宽度重排，就会
+        出现"打开时卡片跳一下"。
         """
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
         self._last_geom = None        # 数据变了：强制重排
-        self._relayout()
+        self._resize_timer.start(0)   # 下一帧再按真实宽度分列
 
     def item_count(self) -> int:
         return len(self._items)
@@ -5965,9 +5973,12 @@ class GalleryView(QWidget):
         cols = min(cols, len(self._items))
         col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
         geom = (cols, col_w)
-        # 宽度只差几个像素时列数/列宽都没变：卡片不用全部重建
-        if (geom == self._last_geom and self._built_all
-                and len(self._items) == self._last_count):
+        # 宽度只差几个像素时列数/列宽基本没变：卡片不用全部重建
+        # （滚动条出现/消失会让视口差个几像素，重建一次就是"跳一下"）
+        same_geom = (self._last_geom is not None
+                     and geom[0] == self._last_geom[0]
+                     and abs(geom[1] - self._last_geom[1]) <= 8)
+        if same_geom and len(self._items) == self._last_count:
             return
 
         self.empty.hide()
@@ -10708,12 +10719,10 @@ class EditorWindow(QMainWindow):
         if self.tabs.count() == 0:
             return
         self._gallery_mode = True
-        # 先把预览页切出来（拿到真实宽度），再喂数据/排版；否则第一次算列数时
-        # viewport 还没尺寸，会只排出一列。
+        # 先把预览页切出来（拿到真实宽度），数据在下一帧按真实列数排好
         self.stack.setCurrentWidget(self.gallery)
         self.gallery.show()
         self._refresh_gallery()
-        self.gallery.relayout_now()
         self.gallery.focus_first()
 
     def close_gallery(self):

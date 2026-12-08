@@ -119,6 +119,9 @@ class GalleryView(QWidget):
         self.scroll.setObjectName("galleryScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 滚动条常驻：否则"内容变多 → 滚动条出现 → 视口变窄 → 重新分列"，
+        # 打开预览时会明显跳一下（卡片整体挪位）。
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.inner = QWidget()
         self.inner.setObjectName("galleryInner")
         self.cols_box = QHBoxLayout(self.inner)
@@ -155,11 +158,15 @@ class GalleryView(QWidget):
 
         thumb 可以是现成的 QPixmap；更推荐 thumb_fn（无参可调用）——
         缩略图在分批建卡片时才解码，上百张截图也不会卡在打开那一帧。
+
+        排版**延后到下一帧**：刚 set_items 时 viewport 宽度往往还没定下来
+        （尤其从菜单打开预览那一瞬间），先排一次再按真实宽度重排，就会
+        出现"打开时卡片跳一下"。
         """
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
         self._last_geom = None        # 数据变了：强制重排
-        self._relayout()
+        self._resize_timer.start(0)   # 下一帧再按真实宽度分列
 
     def item_count(self) -> int:
         return len(self._items)
@@ -218,9 +225,12 @@ class GalleryView(QWidget):
         cols = min(cols, len(self._items))
         col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
         geom = (cols, col_w)
-        # 宽度只差几个像素时列数/列宽都没变：卡片不用全部重建
-        if (geom == self._last_geom and self._built_all
-                and len(self._items) == self._last_count):
+        # 宽度只差几个像素时列数/列宽基本没变：卡片不用全部重建
+        # （滚动条出现/消失会让视口差个几像素，重建一次就是"跳一下"）
+        same_geom = (self._last_geom is not None
+                     and geom[0] == self._last_geom[0]
+                     and abs(geom[1] - self._last_geom[1]) <= 8)
+        if same_geom and len(self._items) == self._last_count:
             return
 
         self.empty.hide()

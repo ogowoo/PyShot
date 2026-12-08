@@ -132,8 +132,16 @@ app.processEvents()
 check("批量窗口有 40 个标签", big.tabs.count() == 40, str(big.tabs.count()))
 
 big.preview_all()
+check("打开预览先不排版（等真实宽度，避免跳一下）",
+      len(big.gallery.cards()) == 0 and big.gallery._last_geom is None)
+app.processEvents()
+
+# 直接触发一次立即排版，验证"分批"：同步阶段只建首批，剩下的靠事件循环补
+big.gallery.stop_loading()
+big.gallery._last_geom = None
+big.gallery.relayout_now()
 first = len(big.gallery.cards())
-check("打开预览先立刻渲染首批（不是一次全建）",
+check("首批只渲染一部分（不是一次全建）",
       0 < first <= 12, f"首批 {first} 张")
 # 跑几轮事件循环，剩下的分批补完
 for _ in range(60):
