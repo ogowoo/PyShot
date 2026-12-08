@@ -27,6 +27,7 @@ from diag import enabled, log
 from i18n import (AUTO, LANGUAGES, get_setting, language_name, saved_language,
                   set_setting, system_language, tr)
 from watermark import WatermarkDialog, load_default, save_default
+from gallery import GalleryView
 
 
 class _MultilineTextEdit(QPlainTextEdit):
@@ -2285,6 +2286,12 @@ class EditorWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.empty_page)
         self.stack.addWidget(self.tabs)
+        # 全部截图瀑布流预览页（视图 → 预览全部截图 / Ctrl+Shift+G）
+        self._gallery_mode = False
+        self.gallery = GalleryView()
+        self.gallery.activated.connect(self._open_gallery_item)
+        self.gallery.closed.connect(self.close_gallery)
+        self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
         root.addLayout(row, 1)
         self.setCentralWidget(central)
@@ -2383,12 +2390,71 @@ class EditorWindow(QMainWindow):
     def _update_empty_state(self):
         """按有没有标签页切换空状态；并把依赖图片的菜单项置灰。"""
         has = self.tabs.count() > 0
+        # 瀑布流预览开着时，别被"加标签/关标签"顺手切回画布
+        if getattr(self, "_gallery_mode", False):
+            try:
+                self.stack.setCurrentWidget(self.gallery)
+            except Exception:                      # noqa: BLE001
+                pass
+            self._refresh_gallery()
+            for act in getattr(self, "_needs_canvas", []):
+                act.setEnabled(has)
+            return
         try:
             self.stack.setCurrentWidget(self.tabs if has else self.empty_page)
         except Exception:                          # noqa: BLE001
             pass
         for act in getattr(self, "_needs_canvas", []):
             act.setEnabled(has)
+
+    # ---------- 全部截图预览（瀑布流）----------
+    def _refresh_gallery(self):
+        """把每个标签页的缩略图喂给瀑布流视图（懒加载图也能出缩略图）。"""
+        items = []
+        for i in range(self.tabs.count()):
+            scroll = self.tabs.widget(i)
+            canvas = scroll.widget() if hasattr(scroll, "widget") else None
+            if canvas is None or not hasattr(canvas, "thumbnail_pixmap"):
+                continue
+            thumb = canvas.thumbnail_pixmap(360, 360)
+            size = canvas.image_size()
+            items.append({
+                "idx": i,
+                "title": self.tabs.tabText(i),
+                "thumb": thumb,
+                "size": f"{size.width()} × {size.height()}",
+                "created": getattr(canvas, "_created_at", ""),
+            })
+        self.gallery.set_items(items)
+
+    def preview_all(self, checked=False):
+        """视图 → 预览全部截图：平铺所有标签页（瀑布流），点一张切过去。"""
+        if self.tabs.count() == 0:
+            return
+        self._gallery_mode = True
+        # 先把预览页切出来（拿到真实宽度），再喂数据/排版；否则第一次算列数时
+        # viewport 还没尺寸，会只排出一列。
+        self.stack.setCurrentWidget(self.gallery)
+        self.gallery.show()
+        self._refresh_gallery()
+        self.gallery.relayout_now()
+        self.gallery.focus_first()
+
+    def close_gallery(self):
+        """从瀑布流返回画布（Esc / 返回编辑按钮）。"""
+        if not getattr(self, "_gallery_mode", False):
+            return
+        self._gallery_mode = False
+        self._update_empty_state()
+
+    def _open_gallery_item(self, idx: int):
+        """点瀑布流里的卡片 → 切到对应标签页。"""
+        self.close_gallery()
+        if 0 <= idx < self.tabs.count():
+            self.tabs.setCurrentIndex(idx)
+            canvas = self.canvas
+            if canvas is not None:
+                canvas.setFocus()
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -2549,6 +2615,15 @@ class EditorWindow(QMainWindow):
             tr("工具条可以滚动；嫌占地方就整条收起（工具快捷键依然可用）"))
         self.act_rail.toggled.connect(self.set_rail_visible)
         m_view.addAction(self.act_rail)
+
+        m_view.addSeparator()
+        # 全部截图：瀑布流平铺预览（也是发现"标签太多找不着"的快捷入口）
+        self.act_gallery = QAction(tr("预览全部截图"), self)
+        self.act_gallery.setShortcut("Ctrl+Shift+G")
+        self.act_gallery.setToolTip(
+            tr("平铺查看所有截图（瀑布流），点一下切到那一张"))
+        self.act_gallery.triggered.connect(self.preview_all)
+        m_view.addAction(self.act_gallery)
 
         # ---------- 特效 ----------
         # （画布翻转/旋转 90°/改尺寸 放在这里：都属于"整张图的变换"）
@@ -3287,6 +3362,7 @@ class EditorWindow(QMainWindow):
         self.tabs.tabBar().setTabButton(idx, QTabBar.RightSide, close_btn)
 
         if switch_to:
+            self._gallery_mode = False       # 新截图要显示画布，从预览页退出
             self.tabs.setCurrentIndex(idx)
             self._fit_canvas(canvas, scroll)
         if apply_defaults:
@@ -3329,6 +3405,11 @@ class EditorWindow(QMainWindow):
         """
         from i18n import tr as _tr
         self.setWindowTitle(_tr("PyShot 编辑器"))
+        # 瀑布流预览页的文案（数量那行是格式化过的，通用扫描翻不回来）
+        try:
+            self.gallery.retranslate()
+        except Exception:                          # noqa: BLE001
+            pass
         # 通用扫描：按钮 / 标签 / 复选框 / 分组框的文本与提示
         for w in self.findChildren(object):
             try:
@@ -3418,6 +3499,9 @@ class EditorWindow(QMainWindow):
             lambda: self._close_pages([
                 self.tabs.widget(i) for i in range(self.tabs.count())
             ]))
+        menu.addSeparator()
+        act_gallery = menu.addAction(tr("预览全部截图"))
+        act_gallery.triggered.connect(self.preview_all)
         menu.exec(global_pos)
 
     def _rename_tab(self, idx: int):

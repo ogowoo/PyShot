@@ -16,6 +16,7 @@ FILES = ["main.py", "snipper.py", "editor.py", "border.py", "watermark.py",
          "scroller.py", "pinboard.py", "bootstrap.py",
          "version.py",       # 版本主题等也在这里，别漏（否则英文界面会蹦中文）
          "style.py",         # 界面主题名/配色文案也在这里（别漏，否则主题菜单缺翻译）
+         "gallery.py",       # 全部截图瀑布流预览的文案
          "help_text.py", "helpwin.py", "hotkeyui.py"]   # 帮助正文/窗口/热键对话框
 CJK = re.compile(r"[\u4e00-\u9fff]")
 
@@ -217,6 +218,17 @@ EN = {
     # ---- 版本主题（version.py）----
     "主题、快速保存与活动窗口截图":
         "Themes, Quick Save, and Active-Window Capture",
+    "全部截图瀑布流预览":
+        "Waterfall Preview of All Screenshots",
+    # ---- 全部截图瀑布流预览（gallery.py）----
+    "全部截图": "All Screenshots",
+    "预览全部截图": "Preview All Screenshots",
+    "平铺查看所有截图（瀑布流），点一下切到那一张":
+        "Tile all screenshots in a waterfall layout; click one to open it",
+    "单击打开 · Esc 返回编辑": "Click to open · Esc to go back",
+    "返回编辑 (Esc)": "Back to Editor (Esc)",
+    "没有可预览的截图": "No screenshots to preview",
+    "共 {} 张": "{} screenshots",
     # ---- 检查更新 ----
     "检查更新…": "Check for Updates…",
     "检查更新": "Check for Updates",

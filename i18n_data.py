@@ -645,4 +645,12 @@ TABLE = {
     "Enter 确认 · Shift+Enter 换行 · Esc 取消": ("Enter 確認 · Shift+Enter 換行 · Esc 取消", "Enter to confirm · Shift+Enter for newline · Esc to cancel"),
     "选择文字字体": ("選擇文字字體", "Choose text font"),
     "主题、快速保存与活动窗口截图": ("主題、快速儲存與活動視窗截圖", "Themes, Quick Save, and Active-Window Capture"),
+    "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
+    "全部截图": ("全部截圖", "All Screenshots"),
+    "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
+    "平铺查看所有截图（瀑布流），点一下切到那一张": ("平鋪檢視所有截圖（瀑布流），點一下切到那一張", "Tile all screenshots in a waterfall layout; click one to open it"),
+    "单击打开 · Esc 返回编辑": ("單擊開啟 · Esc 返回編輯", "Click to open · Esc to go back"),
+    "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
+    "没有可预览的截图": ("沒有可預覽的截圖", "No screenshots to preview"),
+    "共 {} 张": ("共 {} 張", "{} screenshots"),
 }

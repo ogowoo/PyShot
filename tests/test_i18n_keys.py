@@ -18,7 +18,7 @@ os.environ.setdefault("PYSHOT_LANG", "zh_CN")
 import i18n
 
 FILES = ["main.py", "editor.py", "border.py", "watermark.py", "scroller.py",
-         "snipper.py", "pinboard.py", "bootstrap.py", "style.py"]
+         "snipper.py", "pinboard.py", "bootstrap.py", "style.py", "gallery.py"]
 CJK = re.compile(r"[\u4e00-\u9fff]")
 
 failures = []

@@ -602,6 +602,40 @@ QLabel#tabpreviewcap {{
     font-size: 11px;
     padding-top: 4px;
 }}
+
+/* ---------- 全部截图：瀑布流预览 ---------- */
+QWidget#galleryView {{ background: {bg}; }}
+QLabel#galleryHeading {{
+    color: {text}; font-size: 16px; font-weight: 700;
+}}
+QLabel#galleryMeta {{ color: {text_dim}; font-size: 12px; }}
+QLabel#galleryEmpty {{
+    color: {text_dim}; font-size: 14px; padding: 40px;
+}}
+QScrollArea#galleryScroll {{ background: transparent; border: none; }}
+QWidget#galleryInner {{ background: transparent; }}
+QFrame#galleryCard {{
+    background: {surface};
+    border: 1px solid {border};
+    border-radius: 10px;
+}}
+QFrame#galleryCard:hover {{
+    background: {surface_2};
+    border: 1px solid {accent};
+}}
+QFrame#galleryCard QLabel#galleryImg {{ background: transparent; border: none; }}
+QFrame#galleryCard QLabel#galleryTitle {{
+    color: {text}; font-size: 12px; font-weight: 600;
+}}
+QFrame#galleryCard QLabel#galleryMeta {{ color: {text_dim}; font-size: 11px; }}
+QPushButton#galleryBack {{
+    color: {text}; background: {surface_2};
+    border: 1px solid {border}; border-radius: 8px;
+    padding: 5px 12px;
+}}
+QPushButton#galleryBack:hover {{
+    background: {surface}; border-color: {accent};
+}}
 """
 
 

@@ -38,6 +38,7 @@ MODULES = [
     "shapes.py",
     "style.py",
     "capture_utils.py",
+    "gallery.py",
     "pinboard.py",
     "snipper.py",
     "scroller.py",
@@ -53,7 +54,7 @@ MODULES = [
 # 这三个模块本身只用标准库（i18n 里的 QLocale 是函数内导入）。
 PRELUDE = ["i18n_data.py", "i18n.py", "bootstrap.py"]
 
-LOCAL_MODULES = ("i18n_data", "i18n", "version", "session", "diag", "bootstrap", "help_text", "helpwin", "hotkeyui", "watermark", "border", "shapes", "style", "capture_utils",
+LOCAL_MODULES = ("i18n_data", "i18n", "version", "session", "diag", "bootstrap", "help_text", "helpwin", "hotkeyui", "watermark", "border", "shapes", "style", "capture_utils", "gallery",
                  "pinboard", "snipper", "scroller", "editor", "updater", "main")
 
 _LOCAL_ALT = "|".join(LOCAL_MODULES)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.28 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.29 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：主题、快速保存与活动窗口截图
+本版主题：全部截图瀑布流预览
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -669,6 +669,14 @@ TABLE = {
     "Enter 确认 · Shift+Enter 换行 · Esc 取消": ("Enter 確認 · Shift+Enter 換行 · Esc 取消", "Enter to confirm · Shift+Enter for newline · Esc to cancel"),
     "选择文字字体": ("選擇文字字體", "Choose text font"),
     "主题、快速保存与活动窗口截图": ("主題、快速儲存與活動視窗截圖", "Themes, Quick Save, and Active-Window Capture"),
+    "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
+    "全部截图": ("全部截圖", "All Screenshots"),
+    "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
+    "平铺查看所有截图（瀑布流），点一下切到那一张": ("平鋪檢視所有截圖（瀑布流），點一下切到那一張", "Tile all screenshots in a waterfall layout; click one to open it"),
+    "单击打开 · Esc 返回编辑": ("單擊開啟 · Esc 返回編輯", "Click to open · Esc to go back"),
+    "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
+    "没有可预览的截图": ("沒有可預覽的截圖", "No screenshots to preview"),
+    "共 {} 张": ("共 {} 張", "{} screenshots"),
 }
 
 
@@ -1168,13 +1176,13 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.28"
+APP_VERSION = "2.29"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "主题、快速保存与活动窗口截图"
+VERSION_TITLE = "全部截图瀑布流预览"
 
 # 版本日期（本地日期，供日志/文档使用）
-VERSION_DATE = "2026-12-07"
+VERSION_DATE = "2026-12-08"
 
 # 作者（唯一来源：关于对话框、README、单文件头、帮助里都从这里取，
 # 别再各处各写一份邮箱 —— 改一次就全对上）
@@ -4913,6 +4921,40 @@ QLabel#tabpreviewcap {{
     font-size: 11px;
     padding-top: 4px;
 }}
+
+/* ---------- 全部截图：瀑布流预览 ---------- */
+QWidget#galleryView {{ background: {bg}; }}
+QLabel#galleryHeading {{
+    color: {text}; font-size: 16px; font-weight: 700;
+}}
+QLabel#galleryMeta {{ color: {text_dim}; font-size: 12px; }}
+QLabel#galleryEmpty {{
+    color: {text_dim}; font-size: 14px; padding: 40px;
+}}
+QScrollArea#galleryScroll {{ background: transparent; border: none; }}
+QWidget#galleryInner {{ background: transparent; }}
+QFrame#galleryCard {{
+    background: {surface};
+    border: 1px solid {border};
+    border-radius: 10px;
+}}
+QFrame#galleryCard:hover {{
+    background: {surface_2};
+    border: 1px solid {accent};
+}}
+QFrame#galleryCard QLabel#galleryImg {{ background: transparent; border: none; }}
+QFrame#galleryCard QLabel#galleryTitle {{
+    color: {text}; font-size: 12px; font-weight: 600;
+}}
+QFrame#galleryCard QLabel#galleryMeta {{ color: {text_dim}; font-size: 11px; }}
+QPushButton#galleryBack {{
+    color: {text}; background: {surface_2};
+    border: 1px solid {border}; border-radius: 8px;
+    padding: 5px 12px;
+}}
+QPushButton#galleryBack:hover {{
+    background: {surface}; border-color: {accent};
+}}
 """
 
 
@@ -5667,6 +5709,253 @@ def force_foreground(hwnd: int) -> bool:
         return True
     except Exception:                              # noqa: BLE001
         return False
+
+
+# ========================================================================
+# 来自 gallery.py
+# ========================================================================
+# -*- coding: utf-8 -*-
+"""gallery.py —— 编辑器里的「全部截图」瀑布流预览。
+
+为什么单独一个模块
+==================
+编辑器主文件已经很大；这个视图相对独立（只依赖 i18n / style / Qt），
+放单独文件既能用，也好测。
+
+布局是**瀑布流**（masonry）
+==========================
+- 按可用宽度算列数（每列至少 GALLERY_MIN_W 宽），列宽均分；
+- 卡片按原始顺序放进"当前最矮的那一列"（不是先按行摆）——
+  这样不同高度的截图交错排下来，底部自然收得比较齐，不会出现大空洞；
+- 窗口变窄/变宽时重新分列（去抖 60ms，避免拖拽窗口时反复重排）。
+
+卡片点一下 → 发出 activated(标签下标)，由编辑器切到对应标签页。
+Esc / 「返回编辑」按钮 → 发出 closed()。
+"""
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetrics, QPixmap
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
+
+
+
+GALLERY_MIN_W = 240          # 卡片最小宽度（决定一行能放几列）
+GALLERY_GAP = 14                  # 卡片间距
+GALLERY_PAD = 10                  # 卡片内边距
+GALLERY_FOOTER_H = 46             # 标题 + 尺寸/时间两行的高度
+
+
+class _GalleryCard(QFrame):
+    """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击打开对应标签。"""
+
+    activated = Signal(int)
+
+    def __init__(self, idx: int, title: str, thumb: QPixmap,
+                 size_text: str, created: str, elide_w: int, parent=None):
+        super().__init__(parent)
+        self.idx = idx
+        self.setObjectName("galleryCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(GALLERY_PAD, GALLERY_PAD, GALLERY_PAD, GALLERY_PAD)
+        lay.setSpacing(6)
+
+        self.img = QLabel()
+        self.img.setObjectName("galleryImg")
+        self.img.setAlignment(Qt.AlignCenter)
+        self.img.setScaledContents(False)
+        if thumb is not None and not thumb.isNull():
+            self.img.setPixmap(thumb)
+
+        name = title or tr("截图")
+        self.title = QLabel()
+        self.title.setObjectName("galleryTitle")
+        self.title.setText(QFontMetrics(self.title.font()).elidedText(
+            name, Qt.ElideRight, max(40, elide_w)))
+        self.title.setToolTip(name)
+
+        meta = size_text + (f" · {created}" if created else "")
+        self.meta = QLabel()
+        self.meta.setObjectName("galleryMeta")
+        self.meta.setText(QFontMetrics(self.meta.font()).elidedText(
+            meta, Qt.ElideRight, max(40, elide_w)))
+
+        lay.addWidget(self.img)
+        lay.addWidget(self.title)
+        lay.addWidget(self.meta)
+        self.setToolTip(name)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.activated.emit(self.idx)
+        super().mouseReleaseEvent(e)
+
+
+class GalleryView(QWidget):
+    """瀑布流预览页：set_items() 喂数据，点卡片 → activated，Esc → closed。"""
+
+    activated = Signal(int)
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("galleryView")
+        self._items = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 8)
+        root.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.heading = QLabel(tr("全部截图"))
+        self.heading.setObjectName("galleryHeading")
+        self.count = QLabel("")
+        self.count.setObjectName("galleryMeta")
+        self.hint = QLabel(tr("单击打开 · Esc 返回编辑"))
+        self.hint.setObjectName("galleryMeta")
+        self.back = QPushButton(tr("返回编辑 (Esc)"))
+        self.back.setObjectName("galleryBack")
+        self.back.setCursor(Qt.PointingHandCursor)
+        self.back.clicked.connect(self.closed)
+        head.addWidget(self.heading)
+        head.addWidget(self.count)
+        head.addStretch(1)
+        head.addWidget(self.hint)
+        head.addWidget(self.back)
+        root.addLayout(head)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("galleryScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.inner = QWidget()
+        self.inner.setObjectName("galleryInner")
+        self.cols_box = QHBoxLayout(self.inner)
+        self.cols_box.setContentsMargins(0, 4, 0, 12)
+        self.cols_box.setSpacing(GALLERY_GAP)
+        self.scroll.setWidget(self.inner)
+        root.addWidget(self.scroll, 1)
+
+        self.empty = QLabel(tr("没有可预览的截图"))
+        self.empty.setObjectName("galleryEmpty")
+        self.empty.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.empty, 1)
+        self.empty.hide()
+
+        # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(60)
+        self._resize_timer.timeout.connect(self._relayout)
+
+    # ---------- 数据 ----------
+    def set_items(self, items: list):
+        """items: [{idx, title, thumb(QPixmap), size(str), created(str)}, ...]"""
+        self._items = list(items)
+        self.count.setText(tr("共 {} 张", len(self._items)))
+        self._relayout()
+
+    def item_count(self) -> int:
+        return len(self._items)
+
+    def retranslate(self):
+        """切换语言后刷新本页文案（卡片内容由下次 set_items 重刷）。"""
+        self.heading.setText(tr("全部截图"))
+        self.hint.setText(tr("单击打开 · Esc 返回编辑"))
+        self.back.setText(tr("返回编辑 (Esc)"))
+        self.empty.setText(tr("没有可预览的截图"))
+        self.count.setText(tr("共 {} 张", len(self._items)))
+
+    def cards(self) -> list:
+        """当前布局里的所有卡片（测试用）。"""
+        return self.inner.findChildren(_GalleryCard)
+
+    # ---------- 布局 ----------
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._resize_timer.start()
+
+    def showEvent(self, e):
+        # 刚切到本页时 viewport 宽度还没算出来：等一帧再按真实宽度分列
+        super().showEvent(e)
+        self._resize_timer.start()
+
+    def relayout_now(self):
+        """立即按当前宽度重排（测试/需要精确时机时用；平时走去抖定时器）。"""
+        self._relayout()
+
+    def _clear_columns(self):
+        while self.cols_box.count():
+            it = self.cols_box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                # 先摘掉父子关系再延后销毁：否则 findChildren / 布局会短暂
+                # 看到新旧两批卡片（重排后数量翻倍）
+                w.setParent(None)
+                w.deleteLater()
+
+    def _relayout(self):
+        self._clear_columns()
+        if not self._items:
+            self.scroll.hide()
+            self.empty.show()
+            return
+        self.empty.hide()
+        self.scroll.show()
+
+        avail = max(1, self.scroll.viewport().width())
+        cols = max(1, (avail + GALLERY_GAP) // (GALLERY_MIN_W + GALLERY_GAP))
+        cols = min(cols, len(self._items))
+        col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
+        img_w = max(20, col_w - 2 * GALLERY_PAD)
+
+        col_layouts, col_heights = [], []
+        for _ in range(cols):
+            w = QWidget()
+            lay = QVBoxLayout(w)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(GALLERY_GAP)
+            lay.addStretch(1)
+            self.cols_box.addWidget(w, 1)
+            col_layouts.append(lay)
+            col_heights.append(0)
+
+        for item in self._items:
+            thumb = item.get("thumb")
+            thumb = thumb if isinstance(thumb, QPixmap) else QPixmap()
+            if not thumb.isNull() and thumb.width() > 0:
+                img_h = max(1, round(img_w * thumb.height() / thumb.width()))
+                shown = thumb.scaled(img_w, img_h, Qt.KeepAspectRatio,
+                                     Qt.SmoothTransformation)
+            else:
+                img_h = round(img_w * 9 / 16)      # 没有缩略图：占个 16:9 空位
+                shown = QPixmap()
+            card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
+                                shown, item.get("size", ""),
+                                item.get("created", ""), img_w)
+            card.img.setFixedSize(img_w, img_h)
+            card.setFixedHeight(img_h + GALLERY_FOOTER_H)
+            card.activated.connect(self.activated)
+            # 瀑布流：放进当前最矮的一列
+            col = min(range(cols), key=lambda i: col_heights[i])
+            col_layouts[col].insertWidget(col_layouts[col].count() - 1, card)
+            col_heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+
+        self.cols_box.addStretch(1)
+
+    # ---------- 键盘 ----------
+    def focus_first(self):
+        self.setFocus(Qt.OtherFocusReason)
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.closed.emit()
+            return
+        super().keyPressEvent(e)
 
 
 # ========================================================================
@@ -7891,6 +8180,7 @@ from PySide6.QtWidgets import (QDialogButtonBox, QFontComboBox, QFontDialog, QGr
                                QScrollArea, QSizePolicy, QSpinBox, QTabBar,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget,
                                QButtonGroup)
+
 
 
 
@@ -10156,6 +10446,12 @@ class EditorWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.empty_page)
         self.stack.addWidget(self.tabs)
+        # 全部截图瀑布流预览页（视图 → 预览全部截图 / Ctrl+Shift+G）
+        self._gallery_mode = False
+        self.gallery = GalleryView()
+        self.gallery.activated.connect(self._open_gallery_item)
+        self.gallery.closed.connect(self.close_gallery)
+        self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
         root.addLayout(row, 1)
         self.setCentralWidget(central)
@@ -10254,12 +10550,71 @@ class EditorWindow(QMainWindow):
     def _update_empty_state(self):
         """按有没有标签页切换空状态；并把依赖图片的菜单项置灰。"""
         has = self.tabs.count() > 0
+        # 瀑布流预览开着时，别被"加标签/关标签"顺手切回画布
+        if getattr(self, "_gallery_mode", False):
+            try:
+                self.stack.setCurrentWidget(self.gallery)
+            except Exception:                      # noqa: BLE001
+                pass
+            self._refresh_gallery()
+            for act in getattr(self, "_needs_canvas", []):
+                act.setEnabled(has)
+            return
         try:
             self.stack.setCurrentWidget(self.tabs if has else self.empty_page)
         except Exception:                          # noqa: BLE001
             pass
         for act in getattr(self, "_needs_canvas", []):
             act.setEnabled(has)
+
+    # ---------- 全部截图预览（瀑布流）----------
+    def _refresh_gallery(self):
+        """把每个标签页的缩略图喂给瀑布流视图（懒加载图也能出缩略图）。"""
+        items = []
+        for i in range(self.tabs.count()):
+            scroll = self.tabs.widget(i)
+            canvas = scroll.widget() if hasattr(scroll, "widget") else None
+            if canvas is None or not hasattr(canvas, "thumbnail_pixmap"):
+                continue
+            thumb = canvas.thumbnail_pixmap(360, 360)
+            size = canvas.image_size()
+            items.append({
+                "idx": i,
+                "title": self.tabs.tabText(i),
+                "thumb": thumb,
+                "size": f"{size.width()} × {size.height()}",
+                "created": getattr(canvas, "_created_at", ""),
+            })
+        self.gallery.set_items(items)
+
+    def preview_all(self, checked=False):
+        """视图 → 预览全部截图：平铺所有标签页（瀑布流），点一张切过去。"""
+        if self.tabs.count() == 0:
+            return
+        self._gallery_mode = True
+        # 先把预览页切出来（拿到真实宽度），再喂数据/排版；否则第一次算列数时
+        # viewport 还没尺寸，会只排出一列。
+        self.stack.setCurrentWidget(self.gallery)
+        self.gallery.show()
+        self._refresh_gallery()
+        self.gallery.relayout_now()
+        self.gallery.focus_first()
+
+    def close_gallery(self):
+        """从瀑布流返回画布（Esc / 返回编辑按钮）。"""
+        if not getattr(self, "_gallery_mode", False):
+            return
+        self._gallery_mode = False
+        self._update_empty_state()
+
+    def _open_gallery_item(self, idx: int):
+        """点瀑布流里的卡片 → 切到对应标签页。"""
+        self.close_gallery()
+        if 0 <= idx < self.tabs.count():
+            self.tabs.setCurrentIndex(idx)
+            canvas = self.canvas
+            if canvas is not None:
+                canvas.setFocus()
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -10420,6 +10775,15 @@ class EditorWindow(QMainWindow):
             tr("工具条可以滚动；嫌占地方就整条收起（工具快捷键依然可用）"))
         self.act_rail.toggled.connect(self.set_rail_visible)
         m_view.addAction(self.act_rail)
+
+        m_view.addSeparator()
+        # 全部截图：瀑布流平铺预览（也是发现"标签太多找不着"的快捷入口）
+        self.act_gallery = QAction(tr("预览全部截图"), self)
+        self.act_gallery.setShortcut("Ctrl+Shift+G")
+        self.act_gallery.setToolTip(
+            tr("平铺查看所有截图（瀑布流），点一下切到那一张"))
+        self.act_gallery.triggered.connect(self.preview_all)
+        m_view.addAction(self.act_gallery)
 
         # ---------- 特效 ----------
         # （画布翻转/旋转 90°/改尺寸 放在这里：都属于"整张图的变换"）
@@ -11157,6 +11521,7 @@ class EditorWindow(QMainWindow):
         self.tabs.tabBar().setTabButton(idx, QTabBar.RightSide, close_btn)
 
         if switch_to:
+            self._gallery_mode = False       # 新截图要显示画布，从预览页退出
             self.tabs.setCurrentIndex(idx)
             self._fit_canvas(canvas, scroll)
         if apply_defaults:
@@ -11199,6 +11564,11 @@ class EditorWindow(QMainWindow):
         """
         _tr = tr
         self.setWindowTitle(_tr("PyShot 编辑器"))
+        # 瀑布流预览页的文案（数量那行是格式化过的，通用扫描翻不回来）
+        try:
+            self.gallery.retranslate()
+        except Exception:                          # noqa: BLE001
+            pass
         # 通用扫描：按钮 / 标签 / 复选框 / 分组框的文本与提示
         for w in self.findChildren(object):
             try:
@@ -11288,6 +11658,9 @@ class EditorWindow(QMainWindow):
             lambda: self._close_pages([
                 self.tabs.widget(i) for i in range(self.tabs.count())
             ]))
+        menu.addSeparator()
+        act_gallery = menu.addAction(tr("预览全部截图"))
+        act_gallery.triggered.connect(self.preview_all)
         menu.exec(global_pos)
 
     def _rename_tab(self, idx: int):
