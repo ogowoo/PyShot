@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.30 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.30.1 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：照片墙浮动预览
+本版主题：全部截图收敛为视图
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -672,7 +672,7 @@ TABLE = {
     "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
     "全部截图": ("全部截圖", "All Screenshots"),
     "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
-    "平铺查看所有截图，点一下放大，再点一下返回照片墙": ("平鋪檢視所有截圖，點一下放大，再點一下返回照片牆", "Tile all screenshots; click to enlarge, then click again to return to the gallery"),
+    "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
     "点击图片或空白处返回全部截图": ("點擊圖片或空白處返回全部截圖", "Click the image or backdrop to return to All Screenshots"),
@@ -714,6 +714,7 @@ TABLE = {
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
     "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
     "照片墙浮动预览": ("照片牆浮動預覽", "Floating Gallery Preview"),
+    "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
 }
 
 
@@ -1213,10 +1214,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.30"
+APP_VERSION = "2.30.1"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "照片墙浮动预览"
+VERSION_TITLE = "全部截图收敛为视图"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-21"
@@ -10988,6 +10989,9 @@ class EditorWindow(QMainWindow):
     def _update_empty_state(self):
         """按有没有标签页切换空状态；并把依赖图片的菜单项置灰。"""
         has = self.tabs.count() > 0
+        gallery_action = getattr(self, "act_gallery", None)
+        if gallery_action is not None:
+            gallery_action.setChecked(bool(getattr(self, "_gallery_mode", False)))
         # 瀑布流预览开着时，别被"加标签/关标签"顺手切回画布
         if getattr(self, "_gallery_mode", False):
             try:
@@ -11032,13 +11036,24 @@ class EditorWindow(QMainWindow):
     def preview_all(self, checked=False):
         """视图 → 全部截图：照片墙 → 浮动大图 → 照片墙，Esc 分层返回。"""
         if self.tabs.count() == 0:
+            if getattr(self, "act_gallery", None) is not None:
+                self.act_gallery.setChecked(False)
             return
         self._gallery_mode = True
+        if getattr(self, "act_gallery", None) is not None:
+            self.act_gallery.setChecked(True)
         # 先把预览页切出来（拿到真实宽度），数据在下一帧按真实列数排好
         self.stack.setCurrentWidget(self.gallery)
         self.gallery.show()
         self._refresh_gallery()
         self.gallery.focus_first()
+
+    def toggle_gallery(self, checked=False):
+        """可勾选视图入口：勾选看全部截图，取消勾选回画布。"""
+        if checked:
+            self.preview_all()
+        else:
+            self.close_gallery()
 
     def close_gallery(self):
         """从瀑布流返回画布（Esc / 返回编辑按钮）。"""
@@ -11226,12 +11241,13 @@ class EditorWindow(QMainWindow):
         m_view.addAction(self.act_rail)
 
         m_view.addSeparator()
-        # 全部截图：瀑布流平铺预览（也是发现"标签太多找不着"的快捷入口）
-        self.act_gallery = QAction(tr("预览全部截图"), self)
+        # 全部截图与画布是同一编辑器的两种视图；浮动大图只是临时状态。
+        self.act_gallery = QAction(tr("全部截图"), self)
+        self.act_gallery.setCheckable(True)
         self.act_gallery.setShortcut("Ctrl+Shift+G")
         self.act_gallery.setToolTip(
-            tr("平铺查看所有截图，点一下放大，再点一下返回照片墙"))
-        self.act_gallery.triggered.connect(self.preview_all)
+            tr("在画布和全部截图视图之间切换；点击截图可临时放大"))
+        self.act_gallery.triggered.connect(self.toggle_gallery)
         m_view.addAction(self.act_gallery)
 
         # ---------- 特效 ----------
@@ -12108,7 +12124,7 @@ class EditorWindow(QMainWindow):
                 self.tabs.widget(i) for i in range(self.tabs.count())
             ]))
         menu.addSeparator()
-        act_gallery = menu.addAction(tr("预览全部截图"))
+        act_gallery = menu.addAction(tr("全部截图"))
         act_gallery.triggered.connect(self.preview_all)
         menu.exec(global_pos)
 

@@ -2401,6 +2401,9 @@ class EditorWindow(QMainWindow):
     def _update_empty_state(self):
         """按有没有标签页切换空状态；并把依赖图片的菜单项置灰。"""
         has = self.tabs.count() > 0
+        gallery_action = getattr(self, "act_gallery", None)
+        if gallery_action is not None:
+            gallery_action.setChecked(bool(getattr(self, "_gallery_mode", False)))
         # 瀑布流预览开着时，别被"加标签/关标签"顺手切回画布
         if getattr(self, "_gallery_mode", False):
             try:
@@ -2445,13 +2448,24 @@ class EditorWindow(QMainWindow):
     def preview_all(self, checked=False):
         """视图 → 全部截图：照片墙 → 浮动大图 → 照片墙，Esc 分层返回。"""
         if self.tabs.count() == 0:
+            if getattr(self, "act_gallery", None) is not None:
+                self.act_gallery.setChecked(False)
             return
         self._gallery_mode = True
+        if getattr(self, "act_gallery", None) is not None:
+            self.act_gallery.setChecked(True)
         # 先把预览页切出来（拿到真实宽度），数据在下一帧按真实列数排好
         self.stack.setCurrentWidget(self.gallery)
         self.gallery.show()
         self._refresh_gallery()
         self.gallery.focus_first()
+
+    def toggle_gallery(self, checked=False):
+        """可勾选视图入口：勾选看全部截图，取消勾选回画布。"""
+        if checked:
+            self.preview_all()
+        else:
+            self.close_gallery()
 
     def close_gallery(self):
         """从瀑布流返回画布（Esc / 返回编辑按钮）。"""
@@ -2639,12 +2653,13 @@ class EditorWindow(QMainWindow):
         m_view.addAction(self.act_rail)
 
         m_view.addSeparator()
-        # 全部截图：瀑布流平铺预览（也是发现"标签太多找不着"的快捷入口）
-        self.act_gallery = QAction(tr("预览全部截图"), self)
+        # 全部截图与画布是同一编辑器的两种视图；浮动大图只是临时状态。
+        self.act_gallery = QAction(tr("全部截图"), self)
+        self.act_gallery.setCheckable(True)
         self.act_gallery.setShortcut("Ctrl+Shift+G")
         self.act_gallery.setToolTip(
-            tr("平铺查看所有截图，点一下放大，再点一下返回照片墙"))
-        self.act_gallery.triggered.connect(self.preview_all)
+            tr("在画布和全部截图视图之间切换；点击截图可临时放大"))
+        self.act_gallery.triggered.connect(self.toggle_gallery)
         m_view.addAction(self.act_gallery)
 
         # ---------- 特效 ----------
@@ -3522,7 +3537,7 @@ class EditorWindow(QMainWindow):
                 self.tabs.widget(i) for i in range(self.tabs.count())
             ]))
         menu.addSeparator()
-        act_gallery = menu.addAction(tr("预览全部截图"))
+        act_gallery = menu.addAction(tr("全部截图"))
         act_gallery.triggered.connect(self.preview_all)
         menu.exec(global_pos)
 

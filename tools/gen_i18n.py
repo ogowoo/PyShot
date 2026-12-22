@@ -222,13 +222,14 @@ EN = {
     "全部截图瀑布流预览":
         "Waterfall Preview of All Screenshots",
     "照片墙浮动预览": "Floating Gallery Preview",
+    "全部截图收敛为视图": "All Screenshots as a View",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
     "全部截图": "All Screenshots",
     "预览全部截图": "Preview All Screenshots",
-    "平铺查看所有截图，点一下放大，再点一下返回照片墙":
-        "Tile all screenshots; click to enlarge, then click again to return to the gallery",
+    "在画布和全部截图视图之间切换；点击截图可临时放大":
+        "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily",
     "单击放大 · Esc 返回编辑": "Click to enlarge · Esc to return to the editor",
     "返回全部截图 (Esc)": "Back to All Screenshots (Esc)",
     "点击图片或空白处返回全部截图":

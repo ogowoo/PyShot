@@ -648,7 +648,7 @@ TABLE = {
     "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
     "全部截图": ("全部截圖", "All Screenshots"),
     "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
-    "平铺查看所有截图，点一下放大，再点一下返回照片墙": ("平鋪檢視所有截圖，點一下放大，再點一下返回照片牆", "Tile all screenshots; click to enlarge, then click again to return to the gallery"),
+    "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
     "点击图片或空白处返回全部截图": ("點擊圖片或空白處返回全部截圖", "Click the image or backdrop to return to All Screenshots"),
@@ -690,4 +690,5 @@ TABLE = {
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
     "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
     "照片墙浮动预览": ("照片牆浮動預覽", "Floating Gallery Preview"),
+    "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
 }

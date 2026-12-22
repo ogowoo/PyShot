@@ -67,6 +67,8 @@ check("六个标签页就绪", win.tabs.count() == 6, str(win.tabs.count()))
 win.preview_all()
 app.processEvents()
 check("预览页已显示", win.stack.currentWidget() is win.gallery)
+check("全部截图是可勾选的视图模式", win.act_gallery.isCheckable()
+      and win.act_gallery.isChecked())
 check("预览页记录 6 张", win.gallery.item_count() == 6,
       str(win.gallery.item_count()))
 cards = win.gallery.cards()
@@ -127,6 +129,17 @@ check("Esc 先关闭大图并保留照片墙",
 QTest.keyClick(win.gallery, Qt.Key_Escape)
 app.processEvents()
 check("照片墙 Esc 返回画布", win.stack.currentWidget() is win.tabs)
+check("离开照片墙后视图菜单取消勾选", not win.act_gallery.isChecked())
+
+# 同一个菜单项 / 快捷键动作负责双向切换，不再是单独的“预览功能”。
+win.act_gallery.trigger()
+app.processEvents()
+check("勾选全部截图进入照片墙", win.stack.currentWidget() is win.gallery
+      and win.act_gallery.isChecked())
+win.act_gallery.trigger()
+app.processEvents()
+check("取消勾选全部截图返回画布", win.stack.currentWidget() is win.tabs
+      and not win.act_gallery.isChecked())
 
 # ---------- 5) 空编辑器不开预览 ----------
 empty = EditorWindow()
