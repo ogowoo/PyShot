@@ -685,4 +685,5 @@ TABLE = {
 
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
+    "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
 }

@@ -61,6 +61,8 @@ class P(m.PyShotApp):
     """只搭出截图流程需要的那部分状态。"""
 
     def __init__(self):
+        # 后台会话线程会以 self 为 parent；只初始化 QObject，不启动完整应用。
+        m.QObject.__init__(self)
         self.app = app
         self.editors = []
         self.hotkey_text = "Ctrl+Alt+X"

@@ -41,6 +41,7 @@ class FakeScreen:
         self._geo = QRect(geo)
         self._dpr = float(dpr)
         self._color = QColor(color)
+        self.fail_grab = False
         self.grabs = 0
 
     def name(self):
@@ -56,6 +57,8 @@ class FakeScreen:
         return self._dpr
 
     def grabWindow(self, wid=0):
+        if self.fail_grab:
+            raise RuntimeError("screen handle lost after resume")
         self.grabs += 1
         pix = QPixmap(int(self._geo.width() * self._dpr),
                       int(self._geo.height() * self._dpr))
@@ -156,6 +159,44 @@ check("截图完成后所有覆盖层都收起",
       not any(ov.isVisible() for ov in overlays))
 check("编辑器恢复显示", not ed.isMinimized())
 
+# --- 选区从主屏直接拖进副屏：两块屏同步画选区，松开后拼成一张 ---
+core.capture_region()
+QTest.qWait(200)
+cross_captured = []
+cross_regions = []
+sa_overlay = overlays[0]
+sa_overlay.captured.connect(lambda p: cross_captured.append(p))
+sa_overlay.region_selected.connect(lambda r: cross_regions.append(r))
+sa_overlay.mousePressEvent(QMouseEvent(
+    QMouseEvent.MouseButtonPress, QPointF(1200, 100),
+    Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+sa_overlay.mouseMoveEvent(QMouseEvent(
+    QMouseEvent.MouseMove, QPointF(1400, 300),
+    Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+check("跨屏拖拽时副屏同步显示完整选区",
+      overlays[1]._linked_active
+      and overlays[1]._linked_global_rect == QRect(1200, 100, 201, 201),
+      str(overlays[1]._linked_global_rect))
+sa_overlay.mouseReleaseEvent(QMouseEvent(
+    QMouseEvent.MouseButtonRelease, QPointF(1400, 300),
+    Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+QTest.qWait(300)
+check("跨屏选区输出完整逻辑尺寸", len(cross_captured) == 1
+      and cross_captured[0].width() == 201 and cross_captured[0].height() == 201,
+      f"{len(cross_captured)} 张；" + (f"{cross_captured[0].width()}x"
+      f"{cross_captured[0].height()}" if cross_captured else "无"))
+check("跨屏选区发出全局坐标", bool(cross_regions)
+      and cross_regions[0] == QRect(1200, 100, 201, 201),
+      str(cross_regions[0]) if cross_regions else "无")
+if cross_captured:
+    img = cross_captured[0].toImage()
+    check("跨屏图两侧分别来自对应显示器",
+          img.pixelColor(10, 10).name() == QColor("#203040").name()
+          and img.pixelColor(100, 10).name() == QColor("#402030").name(),
+          f"left={img.pixelColor(10, 10).name()} right={img.pixelColor(100, 10).name()}")
+check("跨屏截图完成后同步选区已清理",
+      all(not ov._linked_active for ov in overlays))
+
 # --- 滚动截图在副屏上：抓帧也要走该屏 dpr ---
 from scroller import make_default_grab
 grab_fn = make_default_grab(QRect(1400, 200, 500, 400))
@@ -178,6 +219,47 @@ overlays2 = core._ensure_overlays()
 check("插入新显示器后自动重建", len(overlays2) == 4
       and overlays2[3].screen.name() == "screenD",
       f"{len(overlays2)} 个")
+
+# --- 休眠 / 远程桌面重连：名称不变，但 Qt 已换成一批新的 QScreen 对象 ---
+# 不能只比较显示器名称；旧对象可能已失效，继续拿它抓屏会让热键和 Capture
+# 按钮都在启动覆盖层时异常，看起来像“截图没反应”。
+replacements = [FakeScreen(s.name(), s.geometry(), s.devicePixelRatio(), "#101010")
+                for s in fake._screens]
+fake._screens = replacements
+overlays3 = core._ensure_overlays()
+check("同名屏幕对象更新后也会重建",
+      len(overlays3) == len(replacements)
+      and all(ov.screen is scr for ov, scr in zip(overlays3, replacements)),
+      f"{len(overlays3)} 个")
+
+# --- 显示器没插拔，但休眠后分辨率 / 位置 / DPI 发生变化 ---
+replacements[0]._geo = QRect(0, 0, 1600, 900)
+replacements[0]._dpr = 1.25
+overlays4 = core._ensure_overlays()
+check("同名屏幕的几何或 DPI 变化后会重建",
+      overlays4[0].screen_geometry() == QRect(0, 0, 1600, 900)
+      and overlays4[0].screen.devicePixelRatio() == 1.25,
+      str(overlays4[0].screen_geometry()))
+
+# --- 枚举完成后，其中一块屏恰好在抓图瞬间失效：不能留下半激活会话 ---
+replacements[1].fail_grab = True
+core.capture_region()
+QTest.qWait(50)
+check("抓图途中屏幕失效会清理全部覆盖层",
+      core.snipper is None and not core._minimized_by_capture
+      and not ed.isMinimized()
+      and all(not ov._active and not ov.isVisible() for ov in core._overlays),
+      f"snipper={core.snipper} minimized={ed.isMinimized()}")
+replacements[1].fail_grab = False
+
+# --- 显示器睡眠 / 会话切换的过渡期内可能暂时没有可用屏幕 ---
+fake._screens = []
+core.capture_region()
+QTest.qWait(50)
+check("暂时没有屏幕时不会卡在截图状态",
+      core.snipper is None and not core._minimized_by_capture
+      and not ed.isMinimized(),
+      f"snipper={core.snipper} minimized={ed.isMinimized()}")
 
 if core.scroller:
     core.scroller.stop()

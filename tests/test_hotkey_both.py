@@ -102,21 +102,23 @@ check("**两组候选不重叠**（一个组合只能绑一个动作）",
       not (set(m.HOTKEY_CHOICES) & set(m.FULLSCREEN_CHOICES)),
       str(set(m.HOTKEY_CHOICES) & set(m.FULLSCREEN_CHOICES)))
 
-# ---------- 2) 托盘子菜单：两组各自一节 ----------
+# ---------- 2) 托盘子菜单：区域 / 全屏 / 活动窗口各自一节 ----------
 core = Probe()
 core._build_tray_menu()
 hot = [a.menu() for a in core.menu.actions()
        if a.menu() is not None and a.text() == "截图热键"][0]
 subs = {a.text().split(" — ")[0]: a.menu() for a in hot.actions()
         if a.menu() is not None}
-check("**「截图热键」下分出「区域截图（选区）」与「全屏截图」两节**",
-      list(subs) == ["区域截图（选区）", "全屏截图"], str(list(subs)))
+check("**「截图热键」下分出区域、全屏、活动窗口三节**",
+      list(subs) == ["区域截图（选区）", "全屏截图", "活动窗口截图"],
+      str(list(subs)))
 for title, choices in (("区域截图（选区）", m.HOTKEY_CHOICES),
                        ("全屏截图", m.FULLSCREEN_CHOICES)):
     labels = [a.text() for a in subs[title].actions() if a.text()]
-    check(f"{title} 有全部候选 + 自定义 + 自动选择",
-          len(labels) == len(choices) + 2 and "自定义…" in labels
-          and labels[-1] == "自动选择（推荐）", str(labels))
+    check(f"{title} 有全部候选 + 自定义 + 自动选择 + 禁用",
+          len(labels) == len(choices) + 3 and "自定义…" in labels
+          and labels[-2] == "自动选择（推荐）"
+          and labels[-1] == "禁用（不注册全局热键）", str(labels))
     check(f"{title} 当前生效的键被勾上",
           sum(1 for a in subs[title].actions() if a.isCheckable()
               and a.isChecked()) == 1,

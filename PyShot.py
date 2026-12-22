@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.29.3 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.29.4 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：打开预览不再跳一下
+本版主题：休眠后多屏截图自动恢复
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -709,6 +709,7 @@ TABLE = {
 
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
+    "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
 }
 
 
@@ -1208,13 +1209,13 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29.3"
+APP_VERSION = "2.29.4"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "打开预览不再跳一下"
+VERSION_TITLE = "休眠后多屏截图自动恢复"
 
 # 版本日期（本地日期，供日志/文档使用）
-VERSION_DATE = "2026-12-08"
+VERSION_DATE = "2026-12-21"
 
 # 作者（唯一来源：关于对话框、README、单文件头、帮助里都从这里取，
 # 别再各处各写一份邮箱 —— 改一次就全对上）
@@ -6344,12 +6345,48 @@ def grab_virtual_desktop() -> tuple[QPixmap, QRect]:
     return big, geo
 
 
+def copy_overlay_region(region: QRect, overlays: list,
+                        reference_dpr: float) -> QPixmap:
+    """从同一次截图会话的各屏缓存底图中拼出跨屏选区。
+
+    选区使用全局逻辑坐标；输出 DPR 跟起始屏一致。每块屏仍按自己的 DPR
+    裁剪源图，混合 DPI 时只在拼接目标上重采样一次。显示器之间的物理空隙
+    （逻辑桌面里没有屏幕的部分）保留为黑色，不会把两侧内容错位贴在一起。
+    """
+    ref = float(reference_dpr or 1.0)
+    out = QPixmap(max(1, int(round(region.width() * ref))),
+                  max(1, int(round(region.height() * ref))))
+    out.setDevicePixelRatio(ref)
+    out.fill(Qt.black)
+    p = QPainter(out)
+    for ov in overlays:
+        bg = getattr(ov, "_bg", None)
+        geo = getattr(ov, "_geo", QRect())
+        if bg is None or bg.isNull() or geo.isNull():
+            continue
+        part = region.intersected(geo)
+        if part.isEmpty():
+            continue
+        src = region_to_screen_pixels(part, geo, bg.devicePixelRatio())
+        src = src.intersected(bg.rect())
+        if src.isEmpty():
+            continue
+        local = part.translated(-region.left(), -region.top())
+        target = QRectF(local.x() * ref, local.y() * ref,
+                        local.width() * ref, local.height() * ref)
+        p.drawPixmap(target, bg, QRectF(src))
+    p.end()
+    return out
+
+
 class SnipperOverlay(QWidget):
     captured = Signal(QPixmap)
     region_selected = Signal(QRect)   # 逻辑屏幕坐标，滚动截图用
     point_selected = Signal(QPoint)   # 单击选一个点（如滚动条滑块）
     color_picked = Signal(QColor)
     cancelled = Signal()
+    # 跨屏拖拽时，起始屏把全局选区同步给其它覆盖层绘制。
+    selection_changed = Signal(object, object, bool)
 
     def __init__(self, mode: str = "region", screen=None):
         """mode: "region" 框选截图 | "color" 屏幕取色 | "scroll" 只选区 | "point" 选点
@@ -6369,6 +6406,9 @@ class SnipperOverlay(QWidget):
         self._origin = QPoint()
         self._current = QPoint()
         self._selecting = False
+        self._linked_active = False          # 其它屏正在拖拽，本屏同步显示选区
+        self._linked_rect = QRect()          # 本屏逻辑坐标
+        self._linked_global_rect = QRect()   # 完整跨屏选区（尺寸标签用）
         self._snap_rects: list = []
         self._hover_snap: QRect | None = None
         self._active = False              # 是否处于截图会话中
@@ -6413,6 +6453,31 @@ class SnipperOverlay(QWidget):
         """本覆盖层覆盖的显示器逻辑矩形。"""
         return self.screen.geometry()
 
+    def _session_overlays(self) -> list:
+        """同一次会话里仍在运行的覆盖层；起始屏固定排第一。"""
+        out = []
+        for ov in list(_ALL_OVERLAYS):
+            try:
+                if ov._active and ov.mode == self.mode:
+                    out.append(ov)
+            except (RuntimeError, AttributeError):
+                continue
+        out.sort(key=lambda ov: (ov is not self, ov._geo.x(), ov._geo.y()))
+        return out
+
+    def _emit_selection(self):
+        rect = QRect(self._origin, self._current).normalized().translated(
+            self._geo.topLeft())
+        self.selection_changed.emit(self, rect, True)
+
+    def set_linked_selection(self, global_rect: QRect, active: bool):
+        """显示另一块屏正在拖拽的选区落在本屏的部分。"""
+        self._linked_active = bool(active)
+        self._linked_global_rect = QRect(global_rect) if active else QRect()
+        self._linked_rect = (QRect(global_rect).translated(-self._geo.topLeft())
+                             if active else QRect())
+        self.update()
+
     # ---------- 预热 ----------
     def warmup(self, hold_ms: int = 3000):
         """启动时静默预热窗口与 DWM 合成（先 createWinId 再设 opacity=0，零闪烁）。"""
@@ -6443,6 +6508,9 @@ class SnipperOverlay(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
         self._active = True
         self._selecting = False
+        self._linked_active = False
+        self._linked_rect = QRect()
+        self._linked_global_rect = QRect()
         self._origin = QPoint(-1, -1)
         self._current = QPoint(-1, -1)
         self._geo = self.screen.geometry()
@@ -6549,6 +6617,9 @@ class SnipperOverlay(QWidget):
         self._point_local = QRect()
         self._active = False
         self._selecting = False
+        self._linked_active = False
+        self._linked_rect = QRect()
+        self._linked_global_rect = QRect()
         self._bg = None
         self._img = None
         self.hide()
@@ -6656,6 +6727,7 @@ class SnipperOverlay(QWidget):
         self._origin = e.position().toPoint()
         self._current = self._origin
         self._selecting = True
+        self._emit_selection()
         self.update()
 
     def mouseMoveEvent(self, e):
@@ -6665,6 +6737,8 @@ class SnipperOverlay(QWidget):
             return                                 # 还没按下去，等底图即可
         pt = e.position().toPoint()
         self._current = pt
+        if self._selecting:
+            self._emit_selection()
         if self.mode == "region" and not self._selecting:
             snap = None
             for sr in self._snap_rects:
@@ -6680,41 +6754,62 @@ class SnipperOverlay(QWidget):
             return
         self._ensure_bg()                          # 保证有底图可裁
         self._selecting = False
-        rect = QRect(self._origin, self._current).normalized().intersected(self.rect())
-        if rect.width() < 6 or rect.height() < 6:
+        local = QRect(self._origin, self._current).normalized()
+        global_rect = local.translated(self._geo.topLeft())
+        overlays = self._session_overlays()
+        if self.mode == "scroll":
+            # 滚动截图仍限定单屏；跨屏拼接只用于普通区域截图。
+            global_rect = global_rect.intersected(self._geo)
+        else:
+            desktop = QRect()
+            for ov in overlays:
+                desktop = (desktop.united(ov._geo) if not desktop.isNull()
+                           else QRect(ov._geo))
+            if not desktop.isNull():
+                global_rect = global_rect.intersected(desktop)
+        if global_rect.width() < 6 or global_rect.height() < 6:
             if self.mode == "region" and self._hover_snap is not None and self._hover_snap.width() >= 6:
-                rect = QRect(self._hover_snap)
+                global_rect = self._hover_snap.translated(self._geo.topLeft())
             else:
                 self.update()
                 return
+        rect = global_rect.translated(-self._geo.topLeft())
         dpr = self._bg.devicePixelRatio()
         img_rect = QRect(int(rect.x() * dpr), int(rect.y() * dpr),
                          int(rect.width() * dpr), int(rect.height() * dpr))
         # 滚动截图只需要选区坐标：绝不能同时发 captured，
         # 否则宿主会当成普通截图去打开/前置编辑器，正好盖住要滚动的区域。
         if self.mode == "scroll":
+            self.selection_changed.emit(self, QRect(), False)
             self.finish()
-            self.region_selected.emit(rect.translated(self._geo.topLeft()))
+            self.region_selected.emit(global_rect)
             return
 
-        result = self._bg.copy(img_rect)
-        result.setDevicePixelRatio(dpr)
-        # 常规抓屏拿不到内容时（远程桌面/虚拟化应用的硬件加速或内容保护），
-        # 用 PrintWindow 让目标窗口自己渲染一遍再试一次
-        try:
+        crosses_screen = any(ov is not self and global_rect.intersects(ov._geo)
+                             for ov in overlays) or not self._geo.contains(global_rect)
+        if crosses_screen:
+            result = copy_overlay_region(global_rect, overlays, dpr)
+        else:
+            result = self._bg.copy(img_rect)
+            result.setDevicePixelRatio(dpr)
+            # 常规抓屏拿不到内容时（远程桌面/虚拟化应用的硬件加速或内容保护），
+            # 用 PrintWindow 让目标窗口自己渲染一遍再试一次。跨屏图在不同 DPI
+            # 下没有统一的物理坐标系，回退只用于单屏选区。
+            try:
 
-            if looks_like_missing_content(result):
-                phys = QRect(int((rect.x() + self._geo.x()) * dpr),
-                             int((rect.y() + self._geo.y()) * dpr),
-                             img_rect.width(), img_rect.height())
-                alt = grab_region_printwindow(phys, dpr)
-                if alt is not None and not looks_like_missing_content(alt):
-                    result = alt
-        except Exception:                     # noqa: BLE001
-            pass                              # 回退失败就用原图
+                if looks_like_missing_content(result):
+                    phys = QRect(int((rect.x() + self._geo.x()) * dpr),
+                                 int((rect.y() + self._geo.y()) * dpr),
+                                 img_rect.width(), img_rect.height())
+                    alt = grab_region_printwindow(phys, dpr)
+                    if alt is not None and not looks_like_missing_content(alt):
+                        result = alt
+            except Exception:                     # noqa: BLE001
+                pass                              # 回退失败就用原图
+        self.selection_changed.emit(self, QRect(), False)
         self.finish()              # 先隐藏再来发信号，避免处理期间残留事件重入
         # 逻辑屏幕坐标（供滚动截图等需要屏幕位置的调用方）
-        self.region_selected.emit(rect.translated(self._geo.topLeft()))
+        self.region_selected.emit(global_rect)
         self.captured.emit(result)
 
     def keyPressEvent(self, e):
@@ -6724,6 +6819,8 @@ class SnipperOverlay(QWidget):
     def _cancel(self):
         if not self._active:
             return
+        if self._selecting:
+            self.selection_changed.emit(self, QRect(), False)
         self.finish()
         self.cancelled.emit()
 
@@ -6756,8 +6853,13 @@ class SnipperOverlay(QWidget):
         if self.mode != "color":
             p.fillRect(self.rect(), MASK_COLOR)
 
-        rect = QRect(self._origin, self._current).normalized().intersected(self.rect())
-        selecting = (self.mode in ("region", "scroll") and self._selecting
+        linked = self._linked_active and not self._selecting
+        if linked:
+            rect = self._linked_rect.intersected(self.rect())
+        else:
+            rect = QRect(self._origin, self._current).normalized().intersected(self.rect())
+        selecting = (self.mode in ("region", "scroll")
+                     and (self._selecting or linked)
                      and rect.width() >= 2 and rect.height() >= 2)
         snap = self._hover_snap if (self.mode == "region" and not selecting) else None
         active_rect = rect if selecting else snap
@@ -6773,8 +6875,10 @@ class SnipperOverlay(QWidget):
             if selecting:
                 self._draw_guides(p, active_rect)
             self._draw_selection_border(p, active_rect)
-            self._draw_size_label(p, active_rect)
-        if not selecting:
+            size_label = (f"{self._linked_global_rect.width()} × "
+                          f"{self._linked_global_rect.height()}") if linked else None
+            self._draw_size_label(p, active_rect, size_label)
+        if not selecting and not self._linked_active:
             # 未开始拖拽：用全屏十字准线告诉用户当前落点
             self._draw_crosshair(p, self._current)
 
@@ -6814,8 +6918,8 @@ class SnipperOverlay(QWidget):
                        (rect.left(), rect.bottom()), (rect.right(), rect.bottom())]:
             p.drawRect(QRect(cx - hs // 2, cy - hs // 2, hs, hs))
 
-    def _draw_size_label(self, p: QPainter, rect: QRect):
-        text = f"{rect.width()} × {rect.height()}"
+    def _draw_size_label(self, p: QPainter, rect: QRect, text: str | None = None):
+        text = text or f"{rect.width()} × {rect.height()}"
         font = p.font()
         font.setPixelSize(13)
         font.setBold(True)
@@ -14592,18 +14696,37 @@ class PyShotApp(QObject):
             self._prepare_capture()
         self._scroll_mode = scroll_mode      # None / "wheel" / "drag" / "key" / "manual"
         overlays = self._ensure_overlays()
+        if not overlays:
+            # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt 可能
+            # 暂时一块屏也枚举不到。不能让 overlays[0] 抛异常后留下“截图中”
+            # 状态，否则之后的热键只会反复尝试取消这次并不存在的截图。
+            self.snipper = None
+            self._finish_capture_session()
+            self._cap_log("截图取消", "当前未检测到显示器")
+            self._notify(tr("截图"), tr("（未检测到显示器）"))
+            return
         self.snipper = overlays[0]           # 代表整个会话（哪个屏先按就用哪个屏）
 
-        for ov in overlays:
-            ov.start(mode)
-            if enabled():
-                try:
-                    self._cap_log("遮罩已显示；", ov.bg_report())
-                except Exception:                  # noqa: BLE001
-                    pass
-            if mode == "point" and point_region is not None:
-                # 选区挖空后可穿透点击（能真的点到应用里的滚动条）
-                ov.set_point_hole(point_region)
+        try:
+            for ov in overlays:
+                ov.start(mode)
+                if enabled():
+                    try:
+                        self._cap_log("遮罩已显示；", ov.bg_report())
+                    except Exception:                  # noqa: BLE001
+                        pass
+                if mode == "point" and point_region is not None:
+                    # 选区挖空后可穿透点击（能真的点到应用里的滚动条）
+                    ov.set_point_hole(point_region)
+        except Exception as ex:                       # noqa: BLE001
+            # 屏幕可能在枚举后、抓图前失效。无论哪一屏出错，都要把所有屏的
+            # 半激活覆盖层和最小化状态收干净；否则下一次热键只会执行“取消”。
+            self._cap_log("遮罩启动失败", repr(ex))
+            self._scroll_mode = None
+            self._pending_scroll_region = None
+            self._on_snip_done()
+            self._finish_capture_session()
+            self._notify(tr("截图"), f"{type(ex).__name__}: {ex}")
 
     # ---------- 截图触发（统一延后到事件循环） ----------
     def _deferred(self, fn, delay: int = 40):
@@ -14797,14 +14920,33 @@ class PyShotApp(QObject):
 
         多屏必须"一屏一窗"：单个窗口横跨多显示器时，Windows 的每显示器 DPI
         会让非主屏部分被裁剪或缩放，导致多屏基本不可用。
+
+        休眠、锁屏或远程桌面重连后，Qt 可能用一批新的 QScreen 对象替换旧对象，
+        即使名称完全相同，旧对象也可能已经失效；只比较名称会把这些失效对象
+        继续交给抓屏路径。对象身份、几何和 DPI 都纳入签名，任何一项变化都重建。
         """
-        screens = QGuiApplication.screens()
-        names = [s.name() for s in screens]
-        self._cap_log("屏幕列表", names)
-        if self._overlays and self._overlay_screens == names:
+        screens = list(QGuiApplication.screens())
+        signature = []
+        for scr in screens:
+            g = scr.geometry()
+            dpr = float(scr.devicePixelRatio() or 1.0)
+            signature.append((id(scr), scr.name(), g.x(), g.y(),
+                              g.width(), g.height(), dpr))
+        self._cap_log("屏幕列表", [item[1] for item in signature])
+        if self._overlays and self._overlay_screens == signature:
             return self._overlays
-        for ov in self._overlays:             # 屏幕组合变了：重建
-            ov.deleteLater()
+        for ov in self._overlays:             # 屏幕组合变了：先收干净再重建
+            try:
+                ov._active = False
+                ov._point_timer.stop()
+                ov.hide()
+            except Exception:                  # noqa: BLE001
+                pass
+            try:
+                ov.deleteLater()
+            except Exception:                  # noqa: BLE001
+                pass
+        self.snipper = None
         self._overlays = []
         for scr in screens:
             ov = SnipperOverlay("region", screen=scr)
@@ -14813,12 +14955,13 @@ class PyShotApp(QObject):
             ov.point_selected.connect(self._on_scroll_anchor)
             ov.color_picked.connect(self._on_color_picked)
             ov.cancelled.connect(self._on_snip_cancelled)
+            ov.selection_changed.connect(self._on_overlay_selection)
             g = scr.geometry()
             self._cap_log("新建遮罩", f"{scr.name()} geo=({g.x()},{g.y()},"
                                    f"{g.width()}x{g.height()}) "
                                    f"dpr={scr.devicePixelRatio()}")
             self._overlays.append(ov)
-        self._overlay_screens = names
+        self._overlay_screens = signature
         self._overlay = self._overlays[0] if self._overlays else None
         return self._overlays
 
@@ -14925,6 +15068,12 @@ class PyShotApp(QObject):
             self.maybe_auto_check_updates()
         except Exception:                          # noqa: BLE001
             pass
+
+    def _on_overlay_selection(self, source, global_rect, active: bool):
+        """把起始屏的拖拽选区同步到其它屏，允许选区跨过屏幕边界。"""
+        for ov in getattr(self, "_overlays", []):
+            if ov is not source:
+                ov.set_linked_selection(global_rect, active)
 
     def _on_region_selected(self, region):
         self._cap_log("滚动·选区确定", f"region={region.x()},{region.y()} "

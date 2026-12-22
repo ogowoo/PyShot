@@ -1074,18 +1074,37 @@ class PyShotApp(QObject):
             self._prepare_capture()
         self._scroll_mode = scroll_mode      # None / "wheel" / "drag" / "key" / "manual"
         overlays = self._ensure_overlays()
+        if not overlays:
+            # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt 可能
+            # 暂时一块屏也枚举不到。不能让 overlays[0] 抛异常后留下“截图中”
+            # 状态，否则之后的热键只会反复尝试取消这次并不存在的截图。
+            self.snipper = None
+            self._finish_capture_session()
+            self._cap_log("截图取消", "当前未检测到显示器")
+            self._notify(tr("截图"), tr("（未检测到显示器）"))
+            return
         self.snipper = overlays[0]           # 代表整个会话（哪个屏先按就用哪个屏）
         from diag import enabled
-        for ov in overlays:
-            ov.start(mode)
-            if enabled():
-                try:
-                    self._cap_log("遮罩已显示；", ov.bg_report())
-                except Exception:                  # noqa: BLE001
-                    pass
-            if mode == "point" and point_region is not None:
-                # 选区挖空后可穿透点击（能真的点到应用里的滚动条）
-                ov.set_point_hole(point_region)
+        try:
+            for ov in overlays:
+                ov.start(mode)
+                if enabled():
+                    try:
+                        self._cap_log("遮罩已显示；", ov.bg_report())
+                    except Exception:                  # noqa: BLE001
+                        pass
+                if mode == "point" and point_region is not None:
+                    # 选区挖空后可穿透点击（能真的点到应用里的滚动条）
+                    ov.set_point_hole(point_region)
+        except Exception as ex:                       # noqa: BLE001
+            # 屏幕可能在枚举后、抓图前失效。无论哪一屏出错，都要把所有屏的
+            # 半激活覆盖层和最小化状态收干净；否则下一次热键只会执行“取消”。
+            self._cap_log("遮罩启动失败", repr(ex))
+            self._scroll_mode = None
+            self._pending_scroll_region = None
+            self._on_snip_done()
+            self._finish_capture_session()
+            self._notify(tr("截图"), f"{type(ex).__name__}: {ex}")
 
     # ---------- 截图触发（统一延后到事件循环） ----------
     def _deferred(self, fn, delay: int = 40):
@@ -1279,14 +1298,33 @@ class PyShotApp(QObject):
 
         多屏必须"一屏一窗"：单个窗口横跨多显示器时，Windows 的每显示器 DPI
         会让非主屏部分被裁剪或缩放，导致多屏基本不可用。
+
+        休眠、锁屏或远程桌面重连后，Qt 可能用一批新的 QScreen 对象替换旧对象，
+        即使名称完全相同，旧对象也可能已经失效；只比较名称会把这些失效对象
+        继续交给抓屏路径。对象身份、几何和 DPI 都纳入签名，任何一项变化都重建。
         """
-        screens = QGuiApplication.screens()
-        names = [s.name() for s in screens]
-        self._cap_log("屏幕列表", names)
-        if self._overlays and self._overlay_screens == names:
+        screens = list(QGuiApplication.screens())
+        signature = []
+        for scr in screens:
+            g = scr.geometry()
+            dpr = float(scr.devicePixelRatio() or 1.0)
+            signature.append((id(scr), scr.name(), g.x(), g.y(),
+                              g.width(), g.height(), dpr))
+        self._cap_log("屏幕列表", [item[1] for item in signature])
+        if self._overlays and self._overlay_screens == signature:
             return self._overlays
-        for ov in self._overlays:             # 屏幕组合变了：重建
-            ov.deleteLater()
+        for ov in self._overlays:             # 屏幕组合变了：先收干净再重建
+            try:
+                ov._active = False
+                ov._point_timer.stop()
+                ov.hide()
+            except Exception:                  # noqa: BLE001
+                pass
+            try:
+                ov.deleteLater()
+            except Exception:                  # noqa: BLE001
+                pass
+        self.snipper = None
         self._overlays = []
         for scr in screens:
             ov = SnipperOverlay("region", screen=scr)
@@ -1295,12 +1333,13 @@ class PyShotApp(QObject):
             ov.point_selected.connect(self._on_scroll_anchor)
             ov.color_picked.connect(self._on_color_picked)
             ov.cancelled.connect(self._on_snip_cancelled)
+            ov.selection_changed.connect(self._on_overlay_selection)
             g = scr.geometry()
             self._cap_log("新建遮罩", f"{scr.name()} geo=({g.x()},{g.y()},"
                                    f"{g.width()}x{g.height()}) "
                                    f"dpr={scr.devicePixelRatio()}")
             self._overlays.append(ov)
-        self._overlay_screens = names
+        self._overlay_screens = signature
         self._overlay = self._overlays[0] if self._overlays else None
         return self._overlays
 
@@ -1407,6 +1446,12 @@ class PyShotApp(QObject):
             self.maybe_auto_check_updates()
         except Exception:                          # noqa: BLE001
             pass
+
+    def _on_overlay_selection(self, source, global_rect, active: bool):
+        """把起始屏的拖拽选区同步到其它屏，允许选区跨过屏幕边界。"""
+        for ov in getattr(self, "_overlays", []):
+            if ov is not source:
+                ov.set_linked_selection(global_rect, active)
 
     def _on_region_selected(self, region):
         self._cap_log("滚动·选区确定", f"region={region.x()},{region.y()} "

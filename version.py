@@ -8,13 +8,13 @@
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29.3"
+APP_VERSION = "2.29.4"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "打开预览不再跳一下"
+VERSION_TITLE = "休眠后多屏截图自动恢复"
 
 # 版本日期（本地日期，供日志/文档使用）
-VERSION_DATE = "2026-12-08"
+VERSION_DATE = "2026-12-21"
 
 # 作者（唯一来源：关于对话框、README、单文件头、帮助里都从这里取，
 # 别再各处各写一份邮箱 —— 改一次就全对上）

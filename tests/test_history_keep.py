@@ -51,6 +51,8 @@ import main as m
 
 class P(m.PyShotApp):
     def __init__(self):
+        # 后台会话线程会以 self 为 parent；只初始化 QObject，不启动完整应用。
+        m.QObject.__init__(self)
         self.app = app
         self.editors = []
         self.hotkey_text = "Ctrl+Alt+X"

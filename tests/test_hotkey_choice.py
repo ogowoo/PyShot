@@ -134,10 +134,11 @@ def region_menu(hot_menu):
 region = region_menu(hot_menu[0]) if hot_menu else None
 labels = [a.text() for a in region.actions()] if region else []
 picks = [a for a in region.actions() if a.isCheckable()] if region else []
-check("子菜单含全部可选项 + 自定义 + 自动选择",
-      len([x for x in labels if x]) == len(m.HOTKEY_CHOICES) + 2
+check("子菜单含全部可选项 + 自定义 + 自动选择 + 禁用",
+      len([x for x in labels if x]) == len(m.HOTKEY_CHOICES) + 3
       and "自定义…" in labels
-      and labels[-1] == "自动选择（推荐）",
+      and labels[-2] == "自动选择（推荐）"
+      and labels[-1] == "禁用（不注册全局热键）",
       str(labels))
 first_choice = m.parse_hotkey(m.HOTKEY_CHOICES[0])[2]
 check("选项标签是规范的热键名（不是 ctrl+printscreen 这种）",
@@ -145,7 +146,8 @@ check("选项标签是规范的热键名（不是 ctrl+printscreen 这种）",
 check("**带 Alt 的选项标注了「会失败」**",
       any("Alt" in t and "失败" in t for t in labels), str(labels))
 check("默认勾的是「自动选择」",
-      [a.isChecked() for a in picks] == [False] * len(m.HOTKEY_CHOICES) + [True],
+      [a.isChecked() for a in picks]
+      == [False] * len(m.HOTKEY_CHOICES) + [True, False],
       str([a.isChecked() for a in picks]))
 
 # ---------- 4) set_hotkey：立即生效（先注销旧的）+ 写设置 + 勾选同步 ----------
@@ -188,7 +190,7 @@ try:
           m.saved_hotkey())
     check("托盘勾选跟着走",
           [a.isChecked() for a in picks]
-          == [h == "ctrl+shift+s" for h in m.HOTKEY_CHOICES] + [False],
+          == [h == "ctrl+shift+s" for h in m.HOTKEY_CHOICES] + [False, False],
           str([a.isChecked() for a in picks]))
     check("给了提示且提到 Alt 的坑",
           core._notifies and "Alt" in core._notifies[-1][1],

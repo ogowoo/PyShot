@@ -49,9 +49,13 @@ import main as m
 
 class P(m.PyShotApp):
     def __init__(self):
+        # 只初始化 QObject 基类，不跑完整 PyShotApp.__init__（否则会注册真实
+        # 热键和托盘）。后台会话线程以 self 为 parent，需要有效的 C++ 对象。
+        m.QObject.__init__(self)
         self.app = app
         self.editors = []
         self.hotkey_text = "Ctrl+Alt+X"
+        self.full_hotkey_text = "Ctrl+Alt+F"
 
 
 def pix(w=300, h=200, color="#3366cc"):
