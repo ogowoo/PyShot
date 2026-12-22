@@ -636,6 +636,28 @@ QPushButton#galleryBack {{
 QPushButton#galleryBack:hover {{
     background: {surface}; border-color: {accent};
 }}
+
+/* 照片墙浮动大图：只突出图片，悬浮层不另开窗口、不打乱墙的位置。 */
+QFrame#galleryPreview {{
+    background: rgba(11, 15, 22, 238);
+}}
+QLabel#galleryPreviewTitle {{
+    color: #f5f7fa; font-size: 15px; font-weight: 600;
+}}
+QLabel#galleryPreviewMeta {{
+    color: #aab4c2; font-size: 12px;
+}}
+QLabel#galleryPreviewImage {{
+    background: transparent; border: none; padding: 4px;
+}}
+QPushButton#galleryPreviewBack {{
+    color: #f5f7fa; background: rgba(255, 255, 255, 14);
+    border: 1px solid rgba(255, 255, 255, 42); border-radius: 8px;
+    padding: 6px 12px;
+}}
+QPushButton#galleryPreviewBack:hover {{
+    background: {accent}; border-color: {accent};
+}}
 """
 
 

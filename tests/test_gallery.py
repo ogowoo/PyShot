@@ -4,8 +4,8 @@
 覆盖：
 - 打开预览页：栈切到 gallery、卡片数量 = 标签数
 - 瀑布流：宽窗口下分多列，卡片按"最矮列"分配（同尺寸卡片列高应均衡）
-- 点卡片 → 切到对应标签页并退出预览
-- Esc → 回到画布
+- 点卡片 → 弹出浮动大图，照片墙和当前标签都不变
+- 再点大图 / Esc → 返回照片墙；照片墙再按 Esc → 回到画布
 - 空编辑器：没有标签时不开预览
 - 三语：标题会跟着语言变
 """
@@ -97,21 +97,36 @@ spread = (max(heights) - min(heights)) if heights else 0
 check("瀑布流按最矮列分配（同尺寸卡片列高差 < 一张卡片）",
       spread < card_h, f"列高={heights} 差={spread} 卡片高={card_h}")
 
-# ---------- 3) 点卡片 → 切到对应标签并退出预览 ----------
+# ---------- 3) 点卡片 → 浮动大图；再点大图 → 返回照片墙 ----------
 target = next(c for c in cards if c.idx == 3)
+previous_tab = win.tabs.currentIndex()
 QTest.mouseClick(target, Qt.LeftButton)
 app.processEvents()
-check("点卡片后回到画布", win.stack.currentWidget() is win.tabs)
-check("切到了被点的标签", win.tabs.currentIndex() == 3,
+check("点卡片后仍留在照片墙", win.stack.currentWidget() is win.gallery)
+check("点卡片弹出对应浮动大图",
+      win.gallery.preview_visible() and win.gallery.preview_index() == 3,
+      f"visible={win.gallery.preview_visible()} idx={win.gallery.preview_index()}")
+check("浮动预览不改变当前编辑标签", win.tabs.currentIndex() == previous_tab,
       str(win.tabs.currentIndex()))
-
-# ---------- 4) Esc 退出预览 ----------
-win.preview_all()
+QTest.mouseClick(win.gallery._preview.image, Qt.LeftButton)
 app.processEvents()
-check("再次打开预览", win.stack.currentWidget() is win.gallery)
+check("再点大图返回照片墙",
+      not win.gallery.preview_visible()
+      and win.stack.currentWidget() is win.gallery)
+
+# Esc 采用分层返回：第一下关大图，第二下才离开照片墙。
+QTest.mouseClick(target, Qt.LeftButton)
+app.processEvents()
+QTest.keyClick(win.gallery._preview, Qt.Key_Escape)
+app.processEvents()
+check("Esc 先关闭大图并保留照片墙",
+      not win.gallery.preview_visible()
+      and win.stack.currentWidget() is win.gallery)
+
+# ---------- 4) 照片墙上的 Esc 退出预览 ----------
 QTest.keyClick(win.gallery, Qt.Key_Escape)
 app.processEvents()
-check("Esc 返回画布", win.stack.currentWidget() is win.tabs)
+check("照片墙 Esc 返回画布", win.stack.currentWidget() is win.tabs)
 
 # ---------- 5) 空编辑器不开预览 ----------
 empty = EditorWindow()
@@ -153,6 +168,18 @@ check("分批补齐到全部 40 张", len(big.gallery.cards()) == 40,
       f"实际 {len(big.gallery.cards())}")
 check("每张卡片都有缩略图",
       all(not c.img.pixmap().isNull() for c in big.gallery.cards()))
+
+# 浮动预览往返不能重置照片墙滚动位置。
+bar = big.gallery.scroll.verticalScrollBar()
+bar.setValue(min(120, bar.maximum()))
+scroll_before = bar.value()
+big.gallery.activated.emit(3)
+app.processEvents()
+check("大照片墙也能打开浮动大图", big.gallery.preview_visible())
+big.gallery.close_preview()
+app.processEvents()
+check("关闭大图保留照片墙滚动位置", bar.value() == scroll_before,
+      f"before={scroll_before} after={bar.value()}")
 
 # 切回画布应停止后台加载
 QTest.keyClick(big.gallery, Qt.Key_Escape)

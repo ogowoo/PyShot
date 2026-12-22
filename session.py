@@ -223,7 +223,10 @@ def clear_session():
 
 
 def has_session() -> bool:
-    return (SESSION_DIR / "session.json").exists()
+    # 保存时会在 old / tmp / 正式目录之间原子换名；必须与读写共用锁，
+    # 否则调用方可能在两次 rename 的间隙误判“会话被清空”。
+    with _session_lock:
+        return (SESSION_DIR / "session.json").exists()
 
 
 def cached_tab_count() -> int:

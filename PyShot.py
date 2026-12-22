@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.29.4 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.30 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：休眠后多屏截图自动恢复
+本版主题：照片墙浮动预览
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -672,8 +672,11 @@ TABLE = {
     "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
     "全部截图": ("全部截圖", "All Screenshots"),
     "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
-    "平铺查看所有截图（瀑布流），点一下切到那一张": ("平鋪檢視所有截圖（瀑布流），點一下切到那一張", "Tile all screenshots in a waterfall layout; click one to open it"),
-    "单击打开 · Esc 返回编辑": ("單擊開啟 · Esc 返回編輯", "Click to open · Esc to go back"),
+    "平铺查看所有截图，点一下放大，再点一下返回照片墙": ("平鋪檢視所有截圖，點一下放大，再點一下返回照片牆", "Tile all screenshots; click to enlarge, then click again to return to the gallery"),
+    "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
+    "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
+    "点击图片或空白处返回全部截图": ("點擊圖片或空白處返回全部截圖", "Click the image or backdrop to return to All Screenshots"),
+    "{} × {} · 第 {} / {} 张": ("{} × {} · 第 {} / {} 張", "{} × {} · {} / {}"),
     "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
     "没有可预览的截图": ("沒有可預覽的截圖", "No screenshots to preview"),
     "共 {} 张": ("共 {} 張", "{} screenshots"),
@@ -710,6 +713,7 @@ TABLE = {
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
     "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
+    "照片墙浮动预览": ("照片牆浮動預覽", "Floating Gallery Preview"),
 }
 
 
@@ -1209,10 +1213,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.29.4"
+APP_VERSION = "2.30"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "休眠后多屏截图自动恢复"
+VERSION_TITLE = "照片墙浮动预览"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-21"
@@ -1449,7 +1453,10 @@ def clear_session():
 
 
 def has_session() -> bool:
-    return (SESSION_DIR / "session.json").exists()
+    # 保存时会在 old / tmp / 正式目录之间原子换名；必须与读写共用锁，
+    # 否则调用方可能在两次 rename 的间隙误判“会话被清空”。
+    with _session_lock:
+        return (SESSION_DIR / "session.json").exists()
 
 
 def cached_tab_count() -> int:
@@ -4988,6 +4995,28 @@ QPushButton#galleryBack {{
 QPushButton#galleryBack:hover {{
     background: {surface}; border-color: {accent};
 }}
+
+/* 照片墙浮动大图：只突出图片，悬浮层不另开窗口、不打乱墙的位置。 */
+QFrame#galleryPreview {{
+    background: rgba(11, 15, 22, 238);
+}}
+QLabel#galleryPreviewTitle {{
+    color: #f5f7fa; font-size: 15px; font-weight: 600;
+}}
+QLabel#galleryPreviewMeta {{
+    color: #aab4c2; font-size: 12px;
+}}
+QLabel#galleryPreviewImage {{
+    background: transparent; border: none; padding: 4px;
+}}
+QPushButton#galleryPreviewBack {{
+    color: #f5f7fa; background: rgba(255, 255, 255, 14);
+    border: 1px solid rgba(255, 255, 255, 42); border-radius: 8px;
+    padding: 6px 12px;
+}}
+QPushButton#galleryPreviewBack:hover {{
+    background: {accent}; border-color: {accent};
+}}
 """
 
 
@@ -5762,8 +5791,9 @@ def force_foreground(hwnd: int) -> bool:
   这样不同高度的截图交错排下来，底部自然收得比较齐，不会出现大空洞；
 - 窗口变窄/变宽时重新分列（去抖 60ms，避免拖拽窗口时反复重排）。
 
-卡片点一下 → 发出 activated(标签下标)，由编辑器切到对应标签页。
-Esc / 「返回编辑」按钮 → 发出 closed()。
+卡片点一下 → 在当前照片墙上弹出浮动大图；
+再点大图 / 空白处 / Esc → 回到照片墙，原滚动位置不变；
+照片墙的 Esc / 「返回编辑」按钮 → 发出 closed()。
 """
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QPixmap
@@ -5784,7 +5814,7 @@ GALLERY_BATCH = 6
 
 
 class _GalleryCard(QFrame):
-    """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击打开对应标签。"""
+    """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击弹出浮动大图。"""
 
     activated = Signal(int)
 
@@ -5830,8 +5860,122 @@ class _GalleryCard(QFrame):
         super().mouseReleaseEvent(e)
 
 
+class _PreviewImage(QLabel):
+    """大图与中央空白共用一个点击面，点一下就关闭悬浮预览。"""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+
+class _GalleryPreview(QFrame):
+    """照片墙内部的轻量悬浮层：大图居中，四周压暗，不另开顶层窗口。"""
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("galleryPreview")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._pixmap = QPixmap()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title = QLabel()
+        self.title.setObjectName("galleryPreviewTitle")
+        self.meta = QLabel()
+        self.meta.setObjectName("galleryPreviewMeta")
+        self.back = QPushButton(tr("返回全部截图 (Esc)"))
+        self.back.setObjectName("galleryPreviewBack")
+        self.back.setCursor(Qt.PointingHandCursor)
+        self.back.clicked.connect(self.closed)
+        head.addWidget(self.title, 1)
+        head.addWidget(self.meta)
+        head.addWidget(self.back)
+        root.addLayout(head)
+
+        self.image = _PreviewImage()
+        self.image.setObjectName("galleryPreviewImage")
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setMinimumSize(1, 1)
+        self.image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.image.clicked.connect(self.closed)
+        root.addWidget(self.image, 1)
+
+        self.hint = QLabel(tr("点击图片或空白处返回全部截图"))
+        self.hint.setObjectName("galleryPreviewMeta")
+        self.hint.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.hint)
+
+    def set_content(self, title: str, meta: str, pixmap: QPixmap):
+        self.title.setText(title or tr("截图"))
+        self.title.setToolTip(title)
+        self.meta.setText(meta)
+        self._pixmap = QPixmap(pixmap)
+        self._update_pixmap()
+
+    def clear(self):
+        self._pixmap = QPixmap()
+        self.image.clear()
+
+    def _update_pixmap(self):
+        if self._pixmap.isNull():
+            self.image.clear()
+            return
+        # QPixmap 的 width/height 是物理像素；预览布局使用逻辑尺寸，避免
+        # 150% / 200% DPI 的截图被意外放大一倍。
+        dpr = float(self._pixmap.devicePixelRatio() or 1.0)
+        logical_w = max(1.0, self._pixmap.width() / dpr)
+        logical_h = max(1.0, self._pixmap.height() / dpr)
+        avail_w = max(32, self.image.width() - 8)
+        avail_h = max(32, self.image.height() - 8)
+        scale = min(avail_w / logical_w, avail_h / logical_h)
+        target_w = max(1, round(logical_w * scale))
+        target_h = max(1, round(logical_h * scale))
+        shown = self._pixmap.scaled(
+            max(1, round(target_w * dpr)), max(1, round(target_h * dpr)),
+            Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        shown.setDevicePixelRatio(dpr)
+        self.image.setPixmap(shown)
+
+    def retranslate(self):
+        self.back.setText(tr("返回全部截图 (Esc)"))
+        self.hint.setText(tr("点击图片或空白处返回全部截图"))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._update_pixmap()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._update_pixmap()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.closed.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.closed.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+
 class GalleryView(QWidget):
-    """瀑布流预览页：set_items() 喂数据，点卡片 → activated，Esc → closed。"""
+    """瀑布流照片墙：卡片 → activated，浮动大图 → 返回照片墙，Esc 分层退出。"""
 
     activated = Signal(int)
     closed = Signal()
@@ -5851,7 +5995,7 @@ class GalleryView(QWidget):
         self.heading.setObjectName("galleryHeading")
         self.count = QLabel("")
         self.count.setObjectName("galleryMeta")
-        self.hint = QLabel(tr("单击打开 · Esc 返回编辑"))
+        self.hint = QLabel(tr("单击放大 · Esc 返回编辑"))
         self.hint.setObjectName("galleryMeta")
         self.back = QPushButton(tr("返回编辑 (Esc)"))
         self.back.setObjectName("galleryBack")
@@ -5885,6 +6029,12 @@ class GalleryView(QWidget):
         root.addWidget(self.empty, 1)
         self.empty.hide()
 
+        # 浮动预览是照片墙的子控件，而不是另一个顶层窗口：关闭后照片墙的
+        # 列布局、分批加载状态和滚动位置都原样保留。
+        self._preview = _GalleryPreview(self)
+        self._preview.closed.connect(self.close_preview)
+        self._preview.hide()
+
         # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -5912,6 +6062,7 @@ class GalleryView(QWidget):
         （尤其从菜单打开预览那一瞬间），先排一次再按真实宽度重排，就会
         出现"打开时卡片跳一下"。
         """
+        self.close_preview()
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
         self._last_geom = None        # 数据变了：强制重排
@@ -5920,13 +6071,38 @@ class GalleryView(QWidget):
     def item_count(self) -> int:
         return len(self._items)
 
+    def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
+        """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
+        self._preview_index = idx
+        self._preview.set_content(title, meta, pixmap)
+        self._preview.setGeometry(self.rect())
+        self._preview.show()
+        self._preview.raise_()
+        self._preview.setFocus(Qt.OtherFocusReason)
+
+    def close_preview(self):
+        """只关闭浮动大图，保留照片墙本身及其滚动位置。"""
+        if hasattr(self, "_preview"):
+            self._preview.hide()
+            self._preview.clear()
+        self._preview_index = -1
+        if hasattr(self, "scroll"):
+            self.scroll.setFocus(Qt.OtherFocusReason)
+
+    def preview_visible(self) -> bool:
+        return bool(hasattr(self, "_preview") and self._preview.isVisible())
+
+    def preview_index(self) -> int:
+        return getattr(self, "_preview_index", -1)
+
     def retranslate(self):
         """切换语言后刷新本页文案（卡片内容由下次 set_items 重刷）。"""
         self.heading.setText(tr("全部截图"))
-        self.hint.setText(tr("单击打开 · Esc 返回编辑"))
+        self.hint.setText(tr("单击放大 · Esc 返回编辑"))
         self.back.setText(tr("返回编辑 (Esc)"))
         self.empty.setText(tr("没有可预览的截图"))
         self.count.setText(tr("共 {} 张", len(self._items)))
+        self._preview.retranslate()
 
     def cards(self) -> list:
         """当前布局里的所有卡片（测试用）。"""
@@ -5935,6 +6111,8 @@ class GalleryView(QWidget):
     # ---------- 布局 ----------
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if self.preview_visible():
+            self._preview.setGeometry(self.rect())
         self._resize_timer.start()
 
     def showEvent(self, e):
@@ -6055,18 +6233,23 @@ class GalleryView(QWidget):
             self._build_timer.start(0)
 
     def stop_loading(self):
-        """停止分批建卡片（切回画布时别在后台继续解码缩略图）。"""
+        """停止后台加载并关闭大图（切回画布时统一收尾）。"""
+        self.close_preview()
         self._build_timer.stop()
         self._build = None
 
     # ---------- 键盘 ----------
     def focus_first(self):
+        self.close_preview()
         self.setFocus(Qt.OtherFocusReason)
         self.scroll.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            self.closed.emit()
+            if self.preview_visible():
+                self.close_preview()
+            else:
+                self.closed.emit()
             return
         super().keyPressEvent(e)
 
@@ -6372,9 +6555,28 @@ def copy_overlay_region(region: QRect, overlays: list,
         if src.isEmpty():
             continue
         local = part.translated(-region.left(), -region.top())
-        target = QRectF(local.x() * ref, local.y() * ref,
-                        local.width() * ref, local.height() * ref)
-        p.drawPixmap(target, bg, QRectF(src))
+        source = bg
+        source_rect = QRectF(src)
+        # 跨屏也不能丢掉原来的黑屏/受保护内容回退。按“每块屏的选区部分”
+        # 分别检测、分别 PrintWindow，避免一屏的纯色让整张跨屏图被误判。
+        try:
+
+            sample = bg.copy(src)
+            if looks_like_missing_content(sample):
+                dpr = float(bg.devicePixelRatio() or 1.0)
+                physical = QRect(int(round(part.x() * dpr)),
+                                 int(round(part.y() * dpr)),
+                                 src.width(), src.height())
+                alt = grab_region_printwindow(physical, dpr)
+                if alt is not None and not alt.isNull() \
+                        and not looks_like_missing_content(alt):
+                    source = alt
+                    source_rect = QRectF(alt.rect())
+        except Exception:                         # noqa: BLE001
+            pass                                  # 回退失败仍用原缓存底图
+        # QPainter 在带 DPR 的 QPixmap 上使用设备无关坐标；这里再乘 ref
+        # 会被 DPR 二次放大，导致高 DPI 起始屏上的跨屏图被放大、裁切。
+        p.drawPixmap(QRectF(local), source, source_rect)
     p.end()
     return out
 
@@ -6771,6 +6973,9 @@ class SnipperOverlay(QWidget):
             if self.mode == "region" and self._hover_snap is not None and self._hover_snap.width() >= 6:
                 global_rect = self._hover_snap.translated(self._geo.topLeft())
             else:
+                # 单击 / 微小拖拽没有形成选区，也必须清掉其它屏的同步
+                # 高亮；否则它们会冻结在一个几像素的选区里。
+                self.selection_changed.emit(self, QRect(), False)
                 self.update()
                 return
         rect = global_rect.translated(-self._geo.topLeft())
@@ -6875,8 +7080,14 @@ class SnipperOverlay(QWidget):
             if selecting:
                 self._draw_guides(p, active_rect)
             self._draw_selection_border(p, active_rect)
-            size_label = (f"{self._linked_global_rect.width()} × "
-                          f"{self._linked_global_rect.height()}") if linked else None
+            if linked:
+                size_label = (f"{self._linked_global_rect.width()} × "
+                              f"{self._linked_global_rect.height()}")
+            elif self._selecting:
+                full = QRect(self._origin, self._current).normalized()
+                size_label = f"{full.width()} × {full.height()}"
+            else:
+                size_label = None
             self._draw_size_label(p, active_rect, size_label)
         if not selecting and not self._linked_active:
             # 未开始拖拽：用全屏十字准线告诉用户当前落点
@@ -10819,7 +11030,7 @@ class EditorWindow(QMainWindow):
         self.gallery.set_items(items)
 
     def preview_all(self, checked=False):
-        """视图 → 预览全部截图：平铺所有标签页（瀑布流），点一张切过去。"""
+        """视图 → 全部截图：照片墙 → 浮动大图 → 照片墙，Esc 分层返回。"""
         if self.tabs.count() == 0:
             return
         self._gallery_mode = True
@@ -10841,13 +11052,18 @@ class EditorWindow(QMainWindow):
         self._update_empty_state()
 
     def _open_gallery_item(self, idx: int):
-        """点瀑布流里的卡片 → 切到对应标签页。"""
-        self.close_gallery()
-        if 0 <= idx < self.tabs.count():
-            self.tabs.setCurrentIndex(idx)
-            canvas = self.canvas
-            if canvas is not None:
-                canvas.setFocus()
+        """点照片墙卡片 → 浮动显示完整截图（含标注），不切换编辑标签。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        page = self.tabs.widget(idx)
+        canvas = page.widget() if hasattr(page, "widget") else None
+        if canvas is None or not hasattr(canvas, "render_result"):
+            return
+        size = canvas.image_size()
+        meta = tr("{} × {} · 第 {} / {} 张").format(
+            size.width(), size.height(), idx + 1, self.tabs.count())
+        self.gallery.show_preview(
+            idx, self.tabs.tabText(idx), meta, canvas.render_result())
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -11014,7 +11230,7 @@ class EditorWindow(QMainWindow):
         self.act_gallery = QAction(tr("预览全部截图"), self)
         self.act_gallery.setShortcut("Ctrl+Shift+G")
         self.act_gallery.setToolTip(
-            tr("平铺查看所有截图（瀑布流），点一下切到那一张"))
+            tr("平铺查看所有截图，点一下放大，再点一下返回照片墙"))
         self.act_gallery.triggered.connect(self.preview_all)
         m_view.addAction(self.act_gallery)
 
@@ -13499,36 +13715,54 @@ def apply_source_update(expected_version: str = "", timeout: int = 120,
             return False, tr("源码包格式异常（顶层目录不唯一）")
         backup_dir = dest / f".update_backup_{time.strftime('%Y%m%d-%H%M%S')}"
         written, backed = 0, 0
-        for name in names:
-            parts = name.split("/")
-            if len(parts) < 2:
-                continue
-            rel = Path(*parts[1:])
-            if rel.is_absolute() or ".." in rel.parts:
-                continue                       # 防路径穿越
-            out = (dest / rel).resolve()
-            try:
-                out.relative_to(dest)
-            except ValueError:
-                continue
-            try:
-                payload = zf.read(name)
-            except Exception:                  # noqa: BLE001
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-            if out.exists():
-                bp = backup_dir / rel
+        changes = []                 # (目标文件, 备份路径；None = 本次新建)
+        current_out = dest
+
+        def rollback():
+            # 源码包不是单个原子文件：中途失败必须把已写的文件退回去，
+            # 否则 version.py 是新版、其它模块仍是旧版，下次启动会直接坏掉。
+            for path, backup in reversed(changes):
                 try:
-                    bp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(out, bp)
-                    backed += 1
+                    if backup is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        shutil.copy2(backup, path)
                 except OSError:
                     pass
-            try:
+
+        try:
+            for name in names:
+                parts = name.split("/")
+                if len(parts) < 2:
+                    continue
+                rel = Path(*parts[1:])
+                if rel.is_absolute() or ".." in rel.parts:
+                    continue                       # 防路径穿越
+                out = (dest / rel).resolve()
+                current_out = out
+                try:
+                    out.relative_to(dest)
+                except ValueError:
+                    continue
+                try:
+                    payload = zf.read(name)
+                except Exception:                  # noqa: BLE001
+                    continue
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if out.exists():
+                    bp = backup_dir / rel
+                    bp.parent.mkdir(parents=True, exist_ok=True)
+                    # 备份失败就不写这个文件；否则一旦覆盖失败将无旧版可退。
+                    shutil.copy2(out, bp)
+                    backed += 1
+                    changes.append((out, bp))
+                else:
+                    changes.append((out, None))
                 out.write_bytes(payload)
-            except OSError as exc:
-                return False, tr("无法写入 {}（没有写权限？）：{}", out, exc)
-            written += 1
+                written += 1
+        except OSError as exc:
+            rollback()
+            return False, tr("无法写入 {}（没有写权限？）：{}", current_out, exc)
     finally:
         zf.close()
     if not written:
@@ -14695,19 +14929,20 @@ class PyShotApp(QObject):
         if not prepared:
             self._prepare_capture()
         self._scroll_mode = scroll_mode      # None / "wheel" / "drag" / "key" / "manual"
-        overlays = self._ensure_overlays()
-        if not overlays:
-            # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt 可能
-            # 暂时一块屏也枚举不到。不能让 overlays[0] 抛异常后留下“截图中”
-            # 状态，否则之后的热键只会反复尝试取消这次并不存在的截图。
-            self.snipper = None
-            self._finish_capture_session()
-            self._cap_log("截图取消", "当前未检测到显示器")
-            self._notify(tr("截图"), tr("（未检测到显示器）"))
-            return
-        self.snipper = overlays[0]           # 代表整个会话（哪个屏先按就用哪个屏）
 
         try:
+            # 屏幕枚举和签名读取也属于失效窗口：QScreen 可能恰好在这里被
+            # Qt 销毁，必须和后面的 start() 走同一套清理，不能提前漏出异常。
+            overlays = self._ensure_overlays()
+            if not overlays:
+                # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt
+                # 可能暂时一块屏也枚举不到，不能留下“截图中”状态。
+                self.snipper = None
+                self._finish_capture_session()
+                self._cap_log("截图取消", "当前未检测到显示器")
+                self._notify(tr("截图"), tr("（未检测到显示器）"))
+                return
+            self.snipper = overlays[0]       # 代表整个会话（哪个屏先按就用哪个屏）
             for ov in overlays:
                 ov.start(mode)
                 if enabled():

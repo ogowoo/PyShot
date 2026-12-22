@@ -13,8 +13,9 @@
   这样不同高度的截图交错排下来，底部自然收得比较齐，不会出现大空洞；
 - 窗口变窄/变宽时重新分列（去抖 60ms，避免拖拽窗口时反复重排）。
 
-卡片点一下 → 发出 activated(标签下标)，由编辑器切到对应标签页。
-Esc / 「返回编辑」按钮 → 发出 closed()。
+卡片点一下 → 在当前照片墙上弹出浮动大图；
+再点大图 / 空白处 / Esc → 回到照片墙，原滚动位置不变；
+照片墙的 Esc / 「返回编辑」按钮 → 发出 closed()。
 """
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QPixmap
@@ -35,7 +36,7 @@ GALLERY_BATCH = 6
 
 
 class _GalleryCard(QFrame):
-    """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击打开对应标签。"""
+    """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击弹出浮动大图。"""
 
     activated = Signal(int)
 
@@ -81,8 +82,122 @@ class _GalleryCard(QFrame):
         super().mouseReleaseEvent(e)
 
 
+class _PreviewImage(QLabel):
+    """大图与中央空白共用一个点击面，点一下就关闭悬浮预览。"""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+
+class _GalleryPreview(QFrame):
+    """照片墙内部的轻量悬浮层：大图居中，四周压暗，不另开顶层窗口。"""
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("galleryPreview")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._pixmap = QPixmap()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title = QLabel()
+        self.title.setObjectName("galleryPreviewTitle")
+        self.meta = QLabel()
+        self.meta.setObjectName("galleryPreviewMeta")
+        self.back = QPushButton(tr("返回全部截图 (Esc)"))
+        self.back.setObjectName("galleryPreviewBack")
+        self.back.setCursor(Qt.PointingHandCursor)
+        self.back.clicked.connect(self.closed)
+        head.addWidget(self.title, 1)
+        head.addWidget(self.meta)
+        head.addWidget(self.back)
+        root.addLayout(head)
+
+        self.image = _PreviewImage()
+        self.image.setObjectName("galleryPreviewImage")
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setMinimumSize(1, 1)
+        self.image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.image.clicked.connect(self.closed)
+        root.addWidget(self.image, 1)
+
+        self.hint = QLabel(tr("点击图片或空白处返回全部截图"))
+        self.hint.setObjectName("galleryPreviewMeta")
+        self.hint.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.hint)
+
+    def set_content(self, title: str, meta: str, pixmap: QPixmap):
+        self.title.setText(title or tr("截图"))
+        self.title.setToolTip(title)
+        self.meta.setText(meta)
+        self._pixmap = QPixmap(pixmap)
+        self._update_pixmap()
+
+    def clear(self):
+        self._pixmap = QPixmap()
+        self.image.clear()
+
+    def _update_pixmap(self):
+        if self._pixmap.isNull():
+            self.image.clear()
+            return
+        # QPixmap 的 width/height 是物理像素；预览布局使用逻辑尺寸，避免
+        # 150% / 200% DPI 的截图被意外放大一倍。
+        dpr = float(self._pixmap.devicePixelRatio() or 1.0)
+        logical_w = max(1.0, self._pixmap.width() / dpr)
+        logical_h = max(1.0, self._pixmap.height() / dpr)
+        avail_w = max(32, self.image.width() - 8)
+        avail_h = max(32, self.image.height() - 8)
+        scale = min(avail_w / logical_w, avail_h / logical_h)
+        target_w = max(1, round(logical_w * scale))
+        target_h = max(1, round(logical_h * scale))
+        shown = self._pixmap.scaled(
+            max(1, round(target_w * dpr)), max(1, round(target_h * dpr)),
+            Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        shown.setDevicePixelRatio(dpr)
+        self.image.setPixmap(shown)
+
+    def retranslate(self):
+        self.back.setText(tr("返回全部截图 (Esc)"))
+        self.hint.setText(tr("点击图片或空白处返回全部截图"))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._update_pixmap()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._update_pixmap()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.closed.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.closed.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+
 class GalleryView(QWidget):
-    """瀑布流预览页：set_items() 喂数据，点卡片 → activated，Esc → closed。"""
+    """瀑布流照片墙：卡片 → activated，浮动大图 → 返回照片墙，Esc 分层退出。"""
 
     activated = Signal(int)
     closed = Signal()
@@ -102,7 +217,7 @@ class GalleryView(QWidget):
         self.heading.setObjectName("galleryHeading")
         self.count = QLabel("")
         self.count.setObjectName("galleryMeta")
-        self.hint = QLabel(tr("单击打开 · Esc 返回编辑"))
+        self.hint = QLabel(tr("单击放大 · Esc 返回编辑"))
         self.hint.setObjectName("galleryMeta")
         self.back = QPushButton(tr("返回编辑 (Esc)"))
         self.back.setObjectName("galleryBack")
@@ -136,6 +251,12 @@ class GalleryView(QWidget):
         root.addWidget(self.empty, 1)
         self.empty.hide()
 
+        # 浮动预览是照片墙的子控件，而不是另一个顶层窗口：关闭后照片墙的
+        # 列布局、分批加载状态和滚动位置都原样保留。
+        self._preview = _GalleryPreview(self)
+        self._preview.closed.connect(self.close_preview)
+        self._preview.hide()
+
         # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -163,6 +284,7 @@ class GalleryView(QWidget):
         （尤其从菜单打开预览那一瞬间），先排一次再按真实宽度重排，就会
         出现"打开时卡片跳一下"。
         """
+        self.close_preview()
         self._items = list(items)
         self.count.setText(tr("共 {} 张", len(self._items)))
         self._last_geom = None        # 数据变了：强制重排
@@ -171,13 +293,38 @@ class GalleryView(QWidget):
     def item_count(self) -> int:
         return len(self._items)
 
+    def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
+        """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
+        self._preview_index = idx
+        self._preview.set_content(title, meta, pixmap)
+        self._preview.setGeometry(self.rect())
+        self._preview.show()
+        self._preview.raise_()
+        self._preview.setFocus(Qt.OtherFocusReason)
+
+    def close_preview(self):
+        """只关闭浮动大图，保留照片墙本身及其滚动位置。"""
+        if hasattr(self, "_preview"):
+            self._preview.hide()
+            self._preview.clear()
+        self._preview_index = -1
+        if hasattr(self, "scroll"):
+            self.scroll.setFocus(Qt.OtherFocusReason)
+
+    def preview_visible(self) -> bool:
+        return bool(hasattr(self, "_preview") and self._preview.isVisible())
+
+    def preview_index(self) -> int:
+        return getattr(self, "_preview_index", -1)
+
     def retranslate(self):
         """切换语言后刷新本页文案（卡片内容由下次 set_items 重刷）。"""
         self.heading.setText(tr("全部截图"))
-        self.hint.setText(tr("单击打开 · Esc 返回编辑"))
+        self.hint.setText(tr("单击放大 · Esc 返回编辑"))
         self.back.setText(tr("返回编辑 (Esc)"))
         self.empty.setText(tr("没有可预览的截图"))
         self.count.setText(tr("共 {} 张", len(self._items)))
+        self._preview.retranslate()
 
     def cards(self) -> list:
         """当前布局里的所有卡片（测试用）。"""
@@ -186,6 +333,8 @@ class GalleryView(QWidget):
     # ---------- 布局 ----------
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if self.preview_visible():
+            self._preview.setGeometry(self.rect())
         self._resize_timer.start()
 
     def showEvent(self, e):
@@ -306,17 +455,22 @@ class GalleryView(QWidget):
             self._build_timer.start(0)
 
     def stop_loading(self):
-        """停止分批建卡片（切回画布时别在后台继续解码缩略图）。"""
+        """停止后台加载并关闭大图（切回画布时统一收尾）。"""
+        self.close_preview()
         self._build_timer.stop()
         self._build = None
 
     # ---------- 键盘 ----------
     def focus_first(self):
+        self.close_preview()
         self.setFocus(Qt.OtherFocusReason)
         self.scroll.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            self.closed.emit()
+            if self.preview_visible():
+                self.close_preview()
+            else:
+                self.closed.emit()
             return
         super().keyPressEvent(e)

@@ -221,14 +221,19 @@ EN = {
         "Themes, Quick Save, and Active-Window Capture",
     "全部截图瀑布流预览":
         "Waterfall Preview of All Screenshots",
+    "照片墙浮动预览": "Floating Gallery Preview",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
     "全部截图": "All Screenshots",
     "预览全部截图": "Preview All Screenshots",
-    "平铺查看所有截图（瀑布流），点一下切到那一张":
-        "Tile all screenshots in a waterfall layout; click one to open it",
-    "单击打开 · Esc 返回编辑": "Click to open · Esc to go back",
+    "平铺查看所有截图，点一下放大，再点一下返回照片墙":
+        "Tile all screenshots; click to enlarge, then click again to return to the gallery",
+    "单击放大 · Esc 返回编辑": "Click to enlarge · Esc to return to the editor",
+    "返回全部截图 (Esc)": "Back to All Screenshots (Esc)",
+    "点击图片或空白处返回全部截图":
+        "Click the image or backdrop to return to All Screenshots",
+    "{} × {} · 第 {} / {} 张": "{} × {} · {} / {}",
     "返回编辑 (Esc)": "Back to Editor (Esc)",
     "没有可预览的截图": "No screenshots to preview",
     "共 {} 张": "{} screenshots",

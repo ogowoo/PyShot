@@ -1073,19 +1073,20 @@ class PyShotApp(QObject):
         if not prepared:
             self._prepare_capture()
         self._scroll_mode = scroll_mode      # None / "wheel" / "drag" / "key" / "manual"
-        overlays = self._ensure_overlays()
-        if not overlays:
-            # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt 可能
-            # 暂时一块屏也枚举不到。不能让 overlays[0] 抛异常后留下“截图中”
-            # 状态，否则之后的热键只会反复尝试取消这次并不存在的截图。
-            self.snipper = None
-            self._finish_capture_session()
-            self._cap_log("截图取消", "当前未检测到显示器")
-            self._notify(tr("截图"), tr("（未检测到显示器）"))
-            return
-        self.snipper = overlays[0]           # 代表整个会话（哪个屏先按就用哪个屏）
         from diag import enabled
         try:
+            # 屏幕枚举和签名读取也属于失效窗口：QScreen 可能恰好在这里被
+            # Qt 销毁，必须和后面的 start() 走同一套清理，不能提前漏出异常。
+            overlays = self._ensure_overlays()
+            if not overlays:
+                # 显示器睡眠、休眠恢复或远程桌面切换的短时间里，Windows/Qt
+                # 可能暂时一块屏也枚举不到，不能留下“截图中”状态。
+                self.snipper = None
+                self._finish_capture_session()
+                self._cap_log("截图取消", "当前未检测到显示器")
+                self._notify(tr("截图"), tr("（未检测到显示器）"))
+                return
+            self.snipper = overlays[0]       # 代表整个会话（哪个屏先按就用哪个屏）
             for ov in overlays:
                 ov.start(mode)
                 if enabled():

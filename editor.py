@@ -2443,7 +2443,7 @@ class EditorWindow(QMainWindow):
         self.gallery.set_items(items)
 
     def preview_all(self, checked=False):
-        """视图 → 预览全部截图：平铺所有标签页（瀑布流），点一张切过去。"""
+        """视图 → 全部截图：照片墙 → 浮动大图 → 照片墙，Esc 分层返回。"""
         if self.tabs.count() == 0:
             return
         self._gallery_mode = True
@@ -2465,13 +2465,18 @@ class EditorWindow(QMainWindow):
         self._update_empty_state()
 
     def _open_gallery_item(self, idx: int):
-        """点瀑布流里的卡片 → 切到对应标签页。"""
-        self.close_gallery()
-        if 0 <= idx < self.tabs.count():
-            self.tabs.setCurrentIndex(idx)
-            canvas = self.canvas
-            if canvas is not None:
-                canvas.setFocus()
+        """点照片墙卡片 → 浮动显示完整截图（含标注），不切换编辑标签。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        page = self.tabs.widget(idx)
+        canvas = page.widget() if hasattr(page, "widget") else None
+        if canvas is None or not hasattr(canvas, "render_result"):
+            return
+        size = canvas.image_size()
+        meta = tr("{} × {} · 第 {} / {} 张").format(
+            size.width(), size.height(), idx + 1, self.tabs.count())
+        self.gallery.show_preview(
+            idx, self.tabs.tabText(idx), meta, canvas.render_result())
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -2638,7 +2643,7 @@ class EditorWindow(QMainWindow):
         self.act_gallery = QAction(tr("预览全部截图"), self)
         self.act_gallery.setShortcut("Ctrl+Shift+G")
         self.act_gallery.setToolTip(
-            tr("平铺查看所有截图（瀑布流），点一下切到那一张"))
+            tr("平铺查看所有截图，点一下放大，再点一下返回照片墙"))
         self.act_gallery.triggered.connect(self.preview_all)
         m_view.addAction(self.act_gallery)
 

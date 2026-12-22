@@ -250,6 +250,31 @@ check("备份里是旧内容",
       (backups[0] / "main.py").read_text(encoding="utf-8"))
 check("路径穿越被拦住", not (src_root.parent / "evil.txt").exists())
 
+# —— 中途写失败：已覆盖文件必须回滚，本次新建文件必须删除 ——
+rollback_root = Path(tempfile.mkdtemp(prefix="pyshot_src_rollback_"))
+for name in ("version.py", "main.py", "editor.py"):
+    (rollback_root / name).write_text(f"old-{name}\n", encoding="utf-8")
+updater.fetch_source_zip = lambda timeout=120: make_source_zip("2.30")
+real_write_bytes = Path.write_bytes
+
+def fail_editor_write(self, data):
+    if self.name == "editor.py":
+        raise OSError("simulated write failure")
+    return real_write_bytes(self, data)
+
+Path.write_bytes = fail_editor_write
+try:
+    ok, msg = updater.apply_source_update("2.30", target=rollback_root)
+finally:
+    Path.write_bytes = real_write_bytes
+check("源码包中途写失败 → 返回失败", not ok and "simulated" in msg, msg[:80])
+check("写失败后所有旧文件都回滚",
+      all((rollback_root / name).read_text(encoding="utf-8") == f"old-{name}\n"
+          for name in ("version.py", "main.py", "editor.py")),
+      {name: (rollback_root / name).read_text(encoding="utf-8").strip()
+       for name in ("version.py", "main.py", "editor.py")})
+check("写失败后本次新建文件被移除", not (rollback_root / "sub" / "helper.py").exists())
+
 # —— 版本更旧 → 拒绝 ——
 updater.fetch_source_zip = lambda timeout=120: make_source_zip("2.20")
 ok, msg = updater.apply_source_update("2.29", target=src_root)

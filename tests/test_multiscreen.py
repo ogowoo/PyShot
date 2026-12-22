@@ -42,12 +42,15 @@ class FakeScreen:
         self._dpr = float(dpr)
         self._color = QColor(color)
         self.fail_grab = False
+        self.fail_geometry = False
         self.grabs = 0
 
     def name(self):
         return self._name
 
     def geometry(self):
+        if self.fail_geometry:
+            raise RuntimeError("screen disappeared during enumeration")
         return QRect(self._geo)
 
     def availableGeometry(self):
@@ -177,10 +180,18 @@ check("跨屏拖拽时副屏同步显示完整选区",
       overlays[1]._linked_active
       and overlays[1]._linked_global_rect == QRect(1200, 100, 201, 201),
       str(overlays[1]._linked_global_rect))
-sa_overlay.mouseReleaseEvent(QMouseEvent(
-    QMouseEvent.MouseButtonRelease, QPointF(1400, 300),
-    Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
-QTest.qWait(300)
+import capture_utils as _capture_utils
+_real_looks_missing = _capture_utils.looks_like_missing_content
+# 假屏是纯色，单测只验证拼接；关闭“纯色像受保护内容”的真实桌面回退，
+# 否则它会把假屏像素替换成当前机器上的真实窗口内容。
+_capture_utils.looks_like_missing_content = lambda pix: False
+try:
+    sa_overlay.mouseReleaseEvent(QMouseEvent(
+        QMouseEvent.MouseButtonRelease, QPointF(1400, 300),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+    QTest.qWait(300)
+finally:
+    _capture_utils.looks_like_missing_content = _real_looks_missing
 check("跨屏选区输出完整逻辑尺寸", len(cross_captured) == 1
       and cross_captured[0].width() == 201 and cross_captured[0].height() == 201,
       f"{len(cross_captured)} 张；" + (f"{cross_captured[0].width()}x"
@@ -196,6 +207,68 @@ if cross_captured:
           f"left={img.pixelColor(10, 10).name()} right={img.pixelColor(100, 10).name()}")
 check("跨屏截图完成后同步选区已清理",
       all(not ov._linked_active for ov in overlays))
+
+# --- 从 150% 副屏反向拖回主屏：内部像素边界不能被 DPR 二次放大 ---
+core.capture_region()
+QTest.qWait(200)
+reverse_captured = []
+sb_overlay = overlays[1]
+sb_overlay.captured.connect(lambda p: reverse_captured.append(p))
+import capture_utils as _capture_utils
+_real_printwindow = _capture_utils.grab_region_printwindow
+_pw_calls = []
+def _probe_printwindow(region, dpr=1.0):
+    _pw_calls.append((region, dpr))
+    return None
+_capture_utils.grab_region_printwindow = _probe_printwindow
+try:
+    sb_overlay.mousePressEvent(QMouseEvent(
+        QMouseEvent.MouseButtonPress, QPointF(100, 100),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+    sb_overlay.mouseMoveEvent(QMouseEvent(
+        QMouseEvent.MouseMove, QPointF(-100, 300),
+        Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+    sb_overlay.mouseReleaseEvent(QMouseEvent(
+        QMouseEvent.MouseButtonRelease, QPointF(-100, 300),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+    QTest.qWait(300)
+finally:
+    _capture_utils.grab_region_printwindow = _real_printwindow
+check("高 DPI 起始屏输出尺寸正确", len(reverse_captured) == 1
+      and reverse_captured[0].width() == 298
+      and reverse_captured[0].height() == 302,
+      f"{len(reverse_captured)} 张；" + (f"{reverse_captured[0].width()}x"
+      f"{reverse_captured[0].height()}" if reverse_captured else "无"))
+if reverse_captured:
+    img = reverse_captured[0].toImage()
+    # QRect 对反向拖拽按闭区间规范化，得到 199 逻辑像素宽；屏幕边界
+    # 位于第 99 个逻辑像素，即第 149 个物理像素。
+    check("高 DPI 跨屏图在 149 物理像素处准确换屏",
+          img.pixelColor(148, 10).name() == QColor("#203040").name()
+          and img.pixelColor(150, 10).name() == QColor("#402030").name(),
+          f"148={img.pixelColor(148, 10).name()} "
+          f"150={img.pixelColor(150, 10).name()}")
+check("跨屏图的两块屏都保留 PrintWindow 回退", len(_pw_calls) == 2,
+      f"调用 {len(_pw_calls)} 次")
+
+# --- 没达到最小尺寸的跨屏拖拽：同步高亮必须清掉 ---
+core.capture_region()
+QTest.qWait(200)
+sa_overlay = overlays[0]
+sa_overlay.mousePressEvent(QMouseEvent(
+    QMouseEvent.MouseButtonPress, QPointF(1278, 100),
+    Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+sa_overlay.mouseMoveEvent(QMouseEvent(
+    QMouseEvent.MouseMove, QPointF(1282, 300),
+    Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+check("微小跨屏拖拽先同步到副屏", overlays[1]._linked_active)
+sa_overlay.mouseReleaseEvent(QMouseEvent(
+    QMouseEvent.MouseButtonRelease, QPointF(1282, 300),
+    Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+check("微小选区不会留下冻结高亮",
+      all(not ov._linked_active for ov in overlays))
+core._cancel_capture()
+QTest.qWait(80)
 
 # --- 滚动截图在副屏上：抓帧也要走该屏 dpr ---
 from scroller import make_default_grab
@@ -251,6 +324,16 @@ check("抓图途中屏幕失效会清理全部覆盖层",
       and all(not ov._active and not ov.isVisible() for ov in core._overlays),
       f"snipper={core.snipper} minimized={ed.isMinimized()}")
 replacements[1].fail_grab = False
+
+# --- QScreen 在枚举签名时突然失效，也必须走清理路径 ---
+replacements[0].fail_geometry = True
+core.capture_region()
+QTest.qWait(50)
+check("枚举屏幕途中失效也会恢复编辑器",
+      core.snipper is None and not core._minimized_by_capture
+      and not ed.isMinimized(),
+      f"snipper={core.snipper} minimized={ed.isMinimized()}")
+replacements[0].fail_geometry = False
 
 # --- 显示器睡眠 / 会话切换的过渡期内可能暂时没有可用屏幕 ---
 fake._screens = []

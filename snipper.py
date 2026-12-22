@@ -186,9 +186,29 @@ def copy_overlay_region(region: QRect, overlays: list,
         if src.isEmpty():
             continue
         local = part.translated(-region.left(), -region.top())
-        target = QRectF(local.x() * ref, local.y() * ref,
-                        local.width() * ref, local.height() * ref)
-        p.drawPixmap(target, bg, QRectF(src))
+        source = bg
+        source_rect = QRectF(src)
+        # 跨屏也不能丢掉原来的黑屏/受保护内容回退。按“每块屏的选区部分”
+        # 分别检测、分别 PrintWindow，避免一屏的纯色让整张跨屏图被误判。
+        try:
+            from capture_utils import (grab_region_printwindow,
+                                       looks_like_missing_content)
+            sample = bg.copy(src)
+            if looks_like_missing_content(sample):
+                dpr = float(bg.devicePixelRatio() or 1.0)
+                physical = QRect(int(round(part.x() * dpr)),
+                                 int(round(part.y() * dpr)),
+                                 src.width(), src.height())
+                alt = grab_region_printwindow(physical, dpr)
+                if alt is not None and not alt.isNull() \
+                        and not looks_like_missing_content(alt):
+                    source = alt
+                    source_rect = QRectF(alt.rect())
+        except Exception:                         # noqa: BLE001
+            pass                                  # 回退失败仍用原缓存底图
+        # QPainter 在带 DPR 的 QPixmap 上使用设备无关坐标；这里再乘 ref
+        # 会被 DPR 二次放大，导致高 DPI 起始屏上的跨屏图被放大、裁切。
+        p.drawPixmap(QRectF(local), source, source_rect)
     p.end()
     return out
 
@@ -585,6 +605,9 @@ class SnipperOverlay(QWidget):
             if self.mode == "region" and self._hover_snap is not None and self._hover_snap.width() >= 6:
                 global_rect = self._hover_snap.translated(self._geo.topLeft())
             else:
+                # 单击 / 微小拖拽没有形成选区，也必须清掉其它屏的同步
+                # 高亮；否则它们会冻结在一个几像素的选区里。
+                self.selection_changed.emit(self, QRect(), False)
                 self.update()
                 return
         rect = global_rect.translated(-self._geo.topLeft())
@@ -690,8 +713,14 @@ class SnipperOverlay(QWidget):
             if selecting:
                 self._draw_guides(p, active_rect)
             self._draw_selection_border(p, active_rect)
-            size_label = (f"{self._linked_global_rect.width()} × "
-                          f"{self._linked_global_rect.height()}") if linked else None
+            if linked:
+                size_label = (f"{self._linked_global_rect.width()} × "
+                              f"{self._linked_global_rect.height()}")
+            elif self._selecting:
+                full = QRect(self._origin, self._current).normalized()
+                size_label = f"{full.width()} × {full.height()}"
+            else:
+                size_label = None
             self._draw_size_label(p, active_rect, size_label)
         if not selecting and not self._linked_active:
             # 未开始拖拽：用全屏十字准线告诉用户当前落点

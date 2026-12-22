@@ -317,36 +317,54 @@ def apply_source_update(expected_version: str = "", timeout: int = 120,
             return False, tr("源码包格式异常（顶层目录不唯一）")
         backup_dir = dest / f".update_backup_{time.strftime('%Y%m%d-%H%M%S')}"
         written, backed = 0, 0
-        for name in names:
-            parts = name.split("/")
-            if len(parts) < 2:
-                continue
-            rel = Path(*parts[1:])
-            if rel.is_absolute() or ".." in rel.parts:
-                continue                       # 防路径穿越
-            out = (dest / rel).resolve()
-            try:
-                out.relative_to(dest)
-            except ValueError:
-                continue
-            try:
-                payload = zf.read(name)
-            except Exception:                  # noqa: BLE001
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-            if out.exists():
-                bp = backup_dir / rel
+        changes = []                 # (目标文件, 备份路径；None = 本次新建)
+        current_out = dest
+
+        def rollback():
+            # 源码包不是单个原子文件：中途失败必须把已写的文件退回去，
+            # 否则 version.py 是新版、其它模块仍是旧版，下次启动会直接坏掉。
+            for path, backup in reversed(changes):
                 try:
-                    bp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(out, bp)
-                    backed += 1
+                    if backup is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        shutil.copy2(backup, path)
                 except OSError:
                     pass
-            try:
+
+        try:
+            for name in names:
+                parts = name.split("/")
+                if len(parts) < 2:
+                    continue
+                rel = Path(*parts[1:])
+                if rel.is_absolute() or ".." in rel.parts:
+                    continue                       # 防路径穿越
+                out = (dest / rel).resolve()
+                current_out = out
+                try:
+                    out.relative_to(dest)
+                except ValueError:
+                    continue
+                try:
+                    payload = zf.read(name)
+                except Exception:                  # noqa: BLE001
+                    continue
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if out.exists():
+                    bp = backup_dir / rel
+                    bp.parent.mkdir(parents=True, exist_ok=True)
+                    # 备份失败就不写这个文件；否则一旦覆盖失败将无旧版可退。
+                    shutil.copy2(out, bp)
+                    backed += 1
+                    changes.append((out, bp))
+                else:
+                    changes.append((out, None))
                 out.write_bytes(payload)
-            except OSError as exc:
-                return False, tr("无法写入 {}（没有写权限？）：{}", out, exc)
-            written += 1
+                written += 1
+        except OSError as exc:
+            rollback()
+            return False, tr("无法写入 {}（没有写权限？）：{}", current_out, exc)
     finally:
         zf.close()
     if not written:
