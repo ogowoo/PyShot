@@ -579,9 +579,9 @@ class Canvas(QWidget):
             return self._thumb_cache
         pix = QPixmap()
         if self.shapes or self._float_pix is not None:
-            # 有标注时不能只缩放底图；完整渲染一次后缓存，后续预览继续复用。
-            pix = self.render_result().scaled(
-                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            # 直接在小图上绘制标注；懒加载历史图只按缩略图尺寸解码，
+            # 不再“完整渲染几千像素原图 → 再缩小”。
+            pix = self._render_thumbnail(max_w, max_h)
         elif self._base_pixmap is not None and not self._base_pixmap.isNull():
             pix = self._base_pixmap.scaled(
                 max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -606,6 +606,53 @@ class Canvas(QWidget):
             self._thumb_cache = pix
             self._thumb_rev = self._pixmap_rev
         return pix
+
+    def _render_thumbnail(self, max_w: int, max_h: int) -> QPixmap:
+        """在缩略图尺寸上重建底图+标注；懒加载时避免解码完整原图。"""
+        original = self.image_size()
+        img = QImage()
+        path = self._lazy_path or self._session_file
+        if self._base_pixmap is None and path is not None:
+            with _session_lock:
+                if path.exists():
+                    reader = QImageReader(str(path))
+                    sz = reader.size()
+                    if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                        original = sz
+                        reader.setScaledSize(sz.scaled(
+                            max_w, max_h, Qt.KeepAspectRatio))
+                    img = reader.read()
+        else:
+            source = self.base_pixmap.toImage()
+            if not source.isNull():
+                original = source.size()
+                img = source.scaled(max_w, max_h, Qt.KeepAspectRatio,
+                                    Qt.SmoothTransformation)
+        if img.isNull():
+            # 读文件失败才走兼容兜底；正常路径不会先创建全尺寸渲染图。
+            return self.render_result().scaled(
+                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if original.width() > 0 and original.height() > 0:
+            sx = img.width() / original.width()
+            sy = img.height() / original.height()
+            p.scale(sx, sy)
+        else:
+            sx = sy = 1.0
+        self._thumbnail_direct = (img, sx, sy)
+        try:
+            for shape in self.shapes:
+                self._draw_shape(p, shape)
+            if self._float_pix is not None:
+                self._draw_float(p)
+        finally:
+            self._thumbnail_direct = None
+            p.end()
+        return QPixmap.fromImage(img)
 
     def ensure_loaded(self):
         if self._base_pixmap is not None:
@@ -2331,6 +2378,7 @@ class EditorWindow(QMainWindow):
         self.gallery.edit_requested.connect(self._edit_gallery_item)
         self.gallery.pin_toggled.connect(self._toggle_gallery_pin)
         self.gallery.desktop_pin_requested.connect(self._pin_gallery_item_to_desktop)
+        self.gallery.delete_requested.connect(self._delete_gallery_item)
         self.gallery.closed.connect(self.close_gallery)
         self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
@@ -2621,6 +2669,28 @@ class EditorWindow(QMainWindow):
         canvas = self.tabs.widget(idx).widget()
         canvas._commit_text()
         self.pin_requested.emit(canvas.render_result())
+
+    def _delete_gallery_item(self, idx: int):
+        """确认后删除照片墙项目，走同一会话关闭流程并定位下一张。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        title = self.tabs.tabText(idx)
+        answer = QMessageBox.question(
+            self, tr("删除截图"),
+            tr("确定删除「{}」吗？此操作会关闭该截图，无法撤销。", title),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        ordered = [int(item.get("idx", 0)) for item in self.gallery._items]
+        pos = ordered.index(idx) if idx in ordered else -1
+        next_idx = -1
+        if pos >= 0 and len(ordered) > 1:
+            next_idx = ordered[min(pos + 1, len(ordered) - 1)]
+            if next_idx == idx:
+                next_idx = ordered[pos - 1]
+        self.close_tab(idx)
+        if next_idx >= 0:
+            QTimer.singleShot(0, lambda: self.gallery.focus_item(next_idx))
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -3568,7 +3638,9 @@ class EditorWindow(QMainWindow):
         if not getattr(self, "_default_view_decided", False):
             self._default_view_decided = True
             if self.tabs.count() > 1:
-                QTimer.singleShot(0, self.preview_all)
+                # 先让编辑窗口、菜单和全局热键拿到一帧；照片墙的缩略图
+                # 在下一批事件里再开始，避免启动第一条用户输入被抢在后面。
+                QTimer.singleShot(80, self.preview_all)
 
     def closeEvent(self, e):
         """关窗口前把会话存一次。

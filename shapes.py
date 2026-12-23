@@ -6,7 +6,7 @@
 import copy
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen, QPixmap,
                            QTransform)
 
@@ -609,6 +609,30 @@ class MosaicShape(Shape):
         self.blur = bool(blur)
 
     def draw(self, painter, canvas):
+        direct = getattr(canvas, "_thumbnail_direct", None)
+        if direct is not None:
+            # 缩略图快速路径：底图已经缩小。马赛克从这张小图取像素，
+            # 不再通过 canvas.base_pixmap 触发整图解码。
+            img, sx, sy = direct
+            mapped = QRectF(self.rect.x() * sx, self.rect.y() * sy,
+                            self.rect.width() * sx, self.rect.height() * sy)
+            r = mapped.toAlignedRect().intersected(img.rect())
+            if r.isEmpty():
+                return
+            region = QPixmap.fromImage(img.copy(r))
+            px = max(4, min(48, int(getattr(self, "width", 3) or 3) * 3))
+            w = max(1, r.width() // px)
+            h = max(1, r.height() // px)
+            small = region.scaled(w, h, Qt.IgnoreAspectRatio,
+                                  Qt.SmoothTransformation)
+            mode = Qt.SmoothTransformation if getattr(self, "blur", False) else Qt.FastTransformation
+            blocky = small.scaled(r.size(), Qt.IgnoreAspectRatio, mode)
+            blocky.setDevicePixelRatio(1.0)
+            painter.save()
+            painter.setTransform(QTransform())  # r 已经是缩略图设备坐标
+            painter.drawPixmap(QRectF(r), blocky, QRectF(blocky.rect()))
+            painter.restore()
+            return
         src = canvas.base_pixmap
         r = self.rect.toAlignedRect().intersected(src.rect())
         if r.isEmpty():

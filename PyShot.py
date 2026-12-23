@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.34 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.34.1 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：桌面 PIN 自由等比缩放
+本版主题：标注缩略图懒加载提速
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -677,6 +677,9 @@ TABLE = {
     "照片墙置顶": ("照片牆置頂", "Pin to Gallery Top"),
     "取消照片墙置顶": ("取消照片牆置頂", "Unpin from Gallery Top"),
     "钉到桌面": ("釘到桌面", "Pin to Desktop"),
+    "删除截图 (Delete)": ("刪除截圖 (Delete)", "Delete Screenshot (Delete)"),
+    "删除截图": ("刪除截圖", "Delete Screenshot"),
+    "确定删除「{}」吗？此操作会关闭该截图，无法撤销。": ("確定刪除「{}」嗎？此操作會關閉該截圖，無法復原。", "Delete \"{}\"? This closes the screenshot and cannot be undone."),
     "拖动移动 · 边缘按比例缩放 · Ctrl+滚轮缩放\n滚轮调透明度 · 双击 / Esc 关闭": ("拖動移動 · 邊緣按比例縮放 · Ctrl+滾輪縮放\n滾輪調透明度 · 雙擊 / Esc 關閉", "Drag to move · Drag edges to resize proportionally · Ctrl+wheel to zoom\nWheel adjusts opacity · Double-click / Esc to close"),
     "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
@@ -731,6 +734,7 @@ TABLE = {
     "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
     "置顶卡片固定且更紧凑": ("置頂卡片固定且更緊湊", "Sticky, Compact Pinned Cards"),
     "桌面 PIN 自由等比缩放": ("桌面 PIN 自由等比縮放", "Proportional Desktop Pin Resizing"),
+    "标注缩略图懒加载提速": ("標注縮略圖懶載入提速", "Faster Lazy Loading for Annotated Thumbnails"),
 }
 
 
@@ -1274,10 +1278,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.34"
+APP_VERSION = "2.34.1"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "桌面 PIN 自由等比缩放"
+VERSION_TITLE = "标注缩略图懒加载提速"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-23"
@@ -3722,7 +3726,7 @@ class BorderDialog(QDialog):
 import copy
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen, QPixmap,
                            QTransform)
 
@@ -4325,6 +4329,30 @@ class MosaicShape(Shape):
         self.blur = bool(blur)
 
     def draw(self, painter, canvas):
+        direct = getattr(canvas, "_thumbnail_direct", None)
+        if direct is not None:
+            # 缩略图快速路径：底图已经缩小。马赛克从这张小图取像素，
+            # 不再通过 canvas.base_pixmap 触发整图解码。
+            img, sx, sy = direct
+            mapped = QRectF(self.rect.x() * sx, self.rect.y() * sy,
+                            self.rect.width() * sx, self.rect.height() * sy)
+            r = mapped.toAlignedRect().intersected(img.rect())
+            if r.isEmpty():
+                return
+            region = QPixmap.fromImage(img.copy(r))
+            px = max(4, min(48, int(getattr(self, "width", 3) or 3) * 3))
+            w = max(1, r.width() // px)
+            h = max(1, r.height() // px)
+            small = region.scaled(w, h, Qt.IgnoreAspectRatio,
+                                  Qt.SmoothTransformation)
+            mode = Qt.SmoothTransformation if getattr(self, "blur", False) else Qt.FastTransformation
+            blocky = small.scaled(r.size(), Qt.IgnoreAspectRatio, mode)
+            blocky.setDevicePixelRatio(1.0)
+            painter.save()
+            painter.setTransform(QTransform())  # r 已经是缩略图设备坐标
+            painter.drawPixmap(QRectF(r), blocky, QRectF(blocky.rect()))
+            painter.restore()
+            return
         src = canvas.base_pixmap
         r = self.rect.toAlignedRect().intersected(src.rect())
         if r.isEmpty():
@@ -5069,6 +5097,8 @@ QToolButton#galleryPin:hover, QToolButton#galleryDesktopPin:hover {{
     background: {accent_soft};
 }}
 QToolButton#galleryPin:checked {{ background: {accent_soft}; }}
+QToolButton#galleryDelete {{ background: transparent; border: none; border-radius: 4px; }}
+QToolButton#galleryDelete:hover {{ background: {danger_soft}; }}
 QPushButton#galleryBack {{
     color: {text}; background: {surface_2};
     border: 1px solid {border}; border-radius: 8px;
@@ -5344,6 +5374,18 @@ def _draw_clock(p, c):
     p.drawLine(QPointF(12, 12), QPointF(16.2, 14.2))    # 分针
 
 
+def _draw_trash(p, c):
+    """删除：垃圾桶。"""
+    p.drawLine(QPointF(4, 6), QPointF(20, 6))
+    p.drawLine(QPointF(9, 6), QPointF(9, 4))
+    p.drawLine(QPointF(9, 4), QPointF(15, 4))
+    p.drawLine(QPointF(15, 4), QPointF(15, 6))
+    p.drawPolyline([QPointF(6, 6), QPointF(7, 20), QPointF(17, 20),
+                    QPointF(18, 6)])
+    p.drawLine(QPointF(10, 9), QPointF(10.5, 17))
+    p.drawLine(QPointF(14, 9), QPointF(13.5, 17))
+
+
 def _draw_refresh(p, c):
     """更新：环形箭头（托盘「检查更新」菜单用）。"""
     pen = p.pen()
@@ -5367,6 +5409,7 @@ _ICON_DRAWERS = {
     "window": _draw_window, "pin": _draw_pin, "exit": _draw_exit,
     "globe": _draw_globe, "hand": _draw_hand, "pan": _draw_hand, "cancel": _draw_cancel,
     "help": _draw_help, "clock": _draw_clock, "refresh": _draw_refresh,
+    "trash": _draw_trash,
 }
 
 
@@ -5911,6 +5954,7 @@ class _GalleryCard(QFrame):
     activated = Signal(int)
     pin_toggled = Signal(int)
     desktop_pin_requested = Signal(int)
+    delete_requested = Signal(int)
 
     def __init__(self, idx: int, title: str, thumb: QPixmap,
                  size_text: str, created: str, elide_w: int, parent=None,
@@ -5957,12 +6001,21 @@ class _GalleryCard(QFrame):
         self.desktop_btn.clicked.connect(
             lambda: self.desktop_pin_requested.emit(self.idx))
 
+        self.delete_btn = QToolButton()
+        self.delete_btn.setObjectName("galleryDelete")
+        self.delete_btn.setIcon(make_icon("trash"))
+        self.delete_btn.setFixedSize(22, 22)
+        self.delete_btn.setCursor(Qt.PointingHandCursor)
+        self.delete_btn.setToolTip(tr("删除截图 (Delete)"))
+        self.delete_btn.clicked.connect(lambda: self.delete_requested.emit(self.idx))
+
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(3)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.pin_btn)
         title_row.addWidget(self.desktop_btn)
+        title_row.addWidget(self.delete_btn)
 
         meta = size_text + (f" · {created}" if created else "")
         self.meta = QLabel()
@@ -5999,6 +6052,7 @@ class _GalleryPreview(QFrame):
 
     closed = Signal()
     edit_requested = Signal()
+    delete_requested = Signal()
     navigate = Signal(int, int)  # 方向向量：左(-1,0)、右(1,0)、上(0,-1)、下(0,1)
 
     def __init__(self, parent=None):
@@ -6132,6 +6186,10 @@ class _GalleryPreview(QFrame):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_requested.emit()
+            e.accept()
+            return
         if e.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             vector = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
                       Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}[e.key()]
@@ -6156,6 +6214,7 @@ class GalleryView(QWidget):
     edit_requested = Signal(int)
     pin_toggled = Signal(int)
     desktop_pin_requested = Signal(int)
+    delete_requested = Signal(int)
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -6236,6 +6295,7 @@ class GalleryView(QWidget):
         self._preview = _GalleryPreview(self)
         self._preview.closed.connect(self.close_preview)
         self._preview.edit_requested.connect(self._request_preview_edit)
+        self._preview.delete_requested.connect(self._request_preview_delete)
         self._preview.navigate.connect(self._navigate_preview)
         self._preview.hide()
 
@@ -6278,6 +6338,10 @@ class GalleryView(QWidget):
     def _request_preview_edit(self):
         if self.preview_index() >= 0:
             self.edit_requested.emit(self.preview_index())
+
+    def _request_preview_delete(self):
+        if self.preview_index() >= 0:
+            self.delete_requested.emit(self.preview_index())
 
     def _spatial_target(self, idx: int, dx: int, dy: int) -> int:
         """按卡片中心坐标找指定方向最近项；垂直偏移惩罚用于优先同列。"""
@@ -6322,6 +6386,8 @@ class GalleryView(QWidget):
     def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
         """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
         self._preview_index = idx
+        self._current_item_idx = idx
+        self._mark_current_card()
         self._preview.set_content(title, meta, pixmap)
         self._preview.setGeometry(self.rect())
         self._preview.show()
@@ -6499,6 +6565,7 @@ class GalleryView(QWidget):
         card.activated.connect(self.activated)
         card.pin_toggled.connect(self.pin_toggled)
         card.desktop_pin_requested.connect(self.desktop_pin_requested)
+        card.delete_requested.connect(self.delete_requested)
         self._enable_pinned_wheel(card)
         for child in card.findChildren(QWidget):
             self._enable_pinned_wheel(child)
@@ -6620,6 +6687,11 @@ class GalleryView(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            if self._current_item_idx >= 0:
+                self.delete_requested.emit(self._current_item_idx)
+                e.accept()
+                return
         if e.key() == Qt.Key_Escape:
             if self.preview_visible():
                 self.close_preview()
@@ -9623,9 +9695,9 @@ class Canvas(QWidget):
             return self._thumb_cache
         pix = QPixmap()
         if self.shapes or self._float_pix is not None:
-            # 有标注时不能只缩放底图；完整渲染一次后缓存，后续预览继续复用。
-            pix = self.render_result().scaled(
-                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            # 直接在小图上绘制标注；懒加载历史图只按缩略图尺寸解码，
+            # 不再“完整渲染几千像素原图 → 再缩小”。
+            pix = self._render_thumbnail(max_w, max_h)
         elif self._base_pixmap is not None and not self._base_pixmap.isNull():
             pix = self._base_pixmap.scaled(
                 max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -9650,6 +9722,53 @@ class Canvas(QWidget):
             self._thumb_cache = pix
             self._thumb_rev = self._pixmap_rev
         return pix
+
+    def _render_thumbnail(self, max_w: int, max_h: int) -> QPixmap:
+        """在缩略图尺寸上重建底图+标注；懒加载时避免解码完整原图。"""
+        original = self.image_size()
+        img = QImage()
+        path = self._lazy_path or self._session_file
+        if self._base_pixmap is None and path is not None:
+            with _session_lock:
+                if path.exists():
+                    reader = QImageReader(str(path))
+                    sz = reader.size()
+                    if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                        original = sz
+                        reader.setScaledSize(sz.scaled(
+                            max_w, max_h, Qt.KeepAspectRatio))
+                    img = reader.read()
+        else:
+            source = self.base_pixmap.toImage()
+            if not source.isNull():
+                original = source.size()
+                img = source.scaled(max_w, max_h, Qt.KeepAspectRatio,
+                                    Qt.SmoothTransformation)
+        if img.isNull():
+            # 读文件失败才走兼容兜底；正常路径不会先创建全尺寸渲染图。
+            return self.render_result().scaled(
+                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if original.width() > 0 and original.height() > 0:
+            sx = img.width() / original.width()
+            sy = img.height() / original.height()
+            p.scale(sx, sy)
+        else:
+            sx = sy = 1.0
+        self._thumbnail_direct = (img, sx, sy)
+        try:
+            for shape in self.shapes:
+                self._draw_shape(p, shape)
+            if self._float_pix is not None:
+                self._draw_float(p)
+        finally:
+            self._thumbnail_direct = None
+            p.end()
+        return QPixmap.fromImage(img)
 
     def ensure_loaded(self):
         if self._base_pixmap is not None:
@@ -11375,6 +11494,7 @@ class EditorWindow(QMainWindow):
         self.gallery.edit_requested.connect(self._edit_gallery_item)
         self.gallery.pin_toggled.connect(self._toggle_gallery_pin)
         self.gallery.desktop_pin_requested.connect(self._pin_gallery_item_to_desktop)
+        self.gallery.delete_requested.connect(self._delete_gallery_item)
         self.gallery.closed.connect(self.close_gallery)
         self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
@@ -11665,6 +11785,28 @@ class EditorWindow(QMainWindow):
         canvas = self.tabs.widget(idx).widget()
         canvas._commit_text()
         self.pin_requested.emit(canvas.render_result())
+
+    def _delete_gallery_item(self, idx: int):
+        """确认后删除照片墙项目，走同一会话关闭流程并定位下一张。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        title = self.tabs.tabText(idx)
+        answer = QMessageBox.question(
+            self, tr("删除截图"),
+            tr("确定删除「{}」吗？此操作会关闭该截图，无法撤销。", title),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        ordered = [int(item.get("idx", 0)) for item in self.gallery._items]
+        pos = ordered.index(idx) if idx in ordered else -1
+        next_idx = -1
+        if pos >= 0 and len(ordered) > 1:
+            next_idx = ordered[min(pos + 1, len(ordered) - 1)]
+            if next_idx == idx:
+                next_idx = ordered[pos - 1]
+        self.close_tab(idx)
+        if next_idx >= 0:
+            QTimer.singleShot(0, lambda: self.gallery.focus_item(next_idx))
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -12611,7 +12753,9 @@ class EditorWindow(QMainWindow):
         if not getattr(self, "_default_view_decided", False):
             self._default_view_decided = True
             if self.tabs.count() > 1:
-                QTimer.singleShot(0, self.preview_all)
+                # 先让编辑窗口、菜单和全局热键拿到一帧；照片墙的缩略图
+                # 在下一批事件里再开始，避免启动第一条用户输入被抢在后面。
+                QTimer.singleShot(80, self.preview_all)
 
     def closeEvent(self, e):
         """关窗口前把会话存一次。

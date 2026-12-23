@@ -34,7 +34,7 @@ from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 
 import session
-from editor import EditorWindow
+from editor import EditorWindow, Canvas
 from shapes import (ArrowShape, EllipseShape, LineShape, MosaicShape, PenShape,
                     RectShape, StepShape, TextShape)
 
@@ -121,6 +121,24 @@ check("恢复的标注数量对", len(win2.canvas.shapes) == 8,
 check("恢复后不再显示空状态", win2.stack.currentWidget() is win2.tabs)
 check("恢复后能继续编辑（导出结果可渲染）",
       win2.canvas.render_result().width() > 0)
+
+# 带标注的懒加载历史图：直接按缩略图尺寸解码，不能触发整张原图装载。
+lazy_tabs = session.load_session(lazy=True)
+lazy_info = lazy_tabs[0]
+lazy_canvas = Canvas(
+    None, lazy_path=lazy_info["lazy_path"], lazy_size=lazy_info["lazy_size"],
+    lazy_dpr=lazy_info["lazy_dpr"], session_uid=lazy_info["uid"],
+    session_rev=lazy_info["rev"])
+lazy_canvas.shapes = list(lazy_info["shapes"])
+thumb = lazy_canvas.thumbnail_pixmap(300, 220)
+thumb_img = thumb.toImage()
+has_red = any(thumb_img.pixelColor(x, y).red() > 180
+              and thumb_img.pixelColor(x, y).green() < 120
+              for y in range(0, thumb_img.height(), 5)
+              for x in range(0, thumb_img.width(), 5))
+check("懒加载标注图缩略图仍包含标注", not thumb.isNull() and has_red)
+check("生成标注缩略图没有触发完整原图装载", not lazy_canvas.is_loaded())
+lazy_canvas.close()
 
 # ---------- 3) 只保留最后一次会话 ----------
 old_pngs = {p.name for p in session.SESSION_DIR.glob("*.png")}

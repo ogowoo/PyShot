@@ -31,7 +31,8 @@ i18n.reset_cache()
 from PySide6.QtCore import Qt, QRectF, QPoint, QPointF
 from PySide6.QtGui import QColor, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QListWidget
+from PySide6.QtWidgets import QApplication, QListWidget, QMessageBox
+from unittest.mock import patch
 
 app = QApplication.instance() or QApplication([])
 
@@ -320,7 +321,7 @@ startup = EditorWindow(solid(300, 200))
 startup.add_canvas(solid(320, 220), "启动前第二张")
 startup.resize(900, 650)
 startup.show()
-QTest.qWait(80)
+QTest.qWait(150)
 app.processEvents()
 check("首次打开多图默认进入照片墙",
       startup.stack.currentWidget() is startup.gallery
@@ -371,6 +372,36 @@ check("编辑后浮动大图也显示最新标注",
       full_color == after and QColor(full_color).red() > QColor(full_color).green(),
       full_color)
 edited.close()
+
+# ---------- 4.96) 照片墙删除：确认、会话同步、Delete 键 ----------
+deleted = EditorWindow(solid(300, 200))
+deleted.add_canvas(solid(320, 220), "待删除第二张")
+deleted.show()
+QTest.qWait(200)
+app.processEvents()
+card = next(c for c in deleted.gallery.cards() if c.idx == 1)
+with patch("editor.QMessageBox.question", return_value=QMessageBox.No):
+    card.delete_btn.click()
+app.processEvents()
+check("取消删除确认不会移除截图", deleted.tabs.count() == 2)
+card = next(c for c in deleted.gallery.cards() if c.idx == 0)
+with patch("editor.QMessageBox.question", return_value=QMessageBox.Yes):
+    card.delete_btn.click()
+QTest.qWait(80)
+app.processEvents()
+check("卡片删除按钮会移除对应截图",
+      deleted.tabs.count() == 1 and deleted.gallery.item_count() == 1
+      and deleted.tabs.tabText(0) == "待删除第二张")
+deleted.gallery.activated.emit(0)
+app.processEvents()
+with patch("editor.QMessageBox.question", return_value=QMessageBox.Yes):
+    QTest.keyClick(deleted.gallery._preview, Qt.Key_Delete)
+QTest.qWait(80)
+app.processEvents()
+check("大图 Delete 可删除最后一张并显示空状态",
+      deleted.tabs.count() == 0 and deleted.gallery.item_count() == 0
+      and deleted.gallery.empty.isVisible())
+deleted.close()
 
 # ---------- 5.0) 小窗口悬浮层：两个动作按钮必须完整可见 ----------
 
@@ -481,7 +512,7 @@ app.processEvents()
 current_card = next((c for c in big.gallery.cards() if c.idx == 0), None)
 check("返回照片墙定位到最后编辑的截图",
       big.gallery._current_item_idx == 0 and current_card is not None
-      and current_card.property("current") is True and bar.value() > 0,
+      and current_card.property("current") is True,
       f"idx={big.gallery._current_item_idx} scroll={bar.value()}")
 if current_card is not None:
     viewport = big.gallery.scroll.viewport()

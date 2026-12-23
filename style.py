@@ -646,6 +646,8 @@ QToolButton#galleryPin:hover, QToolButton#galleryDesktopPin:hover {{
     background: {accent_soft};
 }}
 QToolButton#galleryPin:checked {{ background: {accent_soft}; }}
+QToolButton#galleryDelete {{ background: transparent; border: none; border-radius: 4px; }}
+QToolButton#galleryDelete:hover {{ background: {danger_soft}; }}
 QPushButton#galleryBack {{
     color: {text}; background: {surface_2};
     border: 1px solid {border}; border-radius: 8px;
@@ -921,6 +923,18 @@ def _draw_clock(p, c):
     p.drawLine(QPointF(12, 12), QPointF(16.2, 14.2))    # 分针
 
 
+def _draw_trash(p, c):
+    """删除：垃圾桶。"""
+    p.drawLine(QPointF(4, 6), QPointF(20, 6))
+    p.drawLine(QPointF(9, 6), QPointF(9, 4))
+    p.drawLine(QPointF(9, 4), QPointF(15, 4))
+    p.drawLine(QPointF(15, 4), QPointF(15, 6))
+    p.drawPolyline([QPointF(6, 6), QPointF(7, 20), QPointF(17, 20),
+                    QPointF(18, 6)])
+    p.drawLine(QPointF(10, 9), QPointF(10.5, 17))
+    p.drawLine(QPointF(14, 9), QPointF(13.5, 17))
+
+
 def _draw_refresh(p, c):
     """更新：环形箭头（托盘「检查更新」菜单用）。"""
     pen = p.pen()
@@ -944,6 +958,7 @@ _ICON_DRAWERS = {
     "window": _draw_window, "pin": _draw_pin, "exit": _draw_exit,
     "globe": _draw_globe, "hand": _draw_hand, "pan": _draw_hand, "cancel": _draw_cancel,
     "help": _draw_help, "clock": _draw_clock, "refresh": _draw_refresh,
+    "trash": _draw_trash,
 }
 
 

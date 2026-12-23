@@ -45,6 +45,7 @@ class _GalleryCard(QFrame):
     activated = Signal(int)
     pin_toggled = Signal(int)
     desktop_pin_requested = Signal(int)
+    delete_requested = Signal(int)
 
     def __init__(self, idx: int, title: str, thumb: QPixmap,
                  size_text: str, created: str, elide_w: int, parent=None,
@@ -91,12 +92,21 @@ class _GalleryCard(QFrame):
         self.desktop_btn.clicked.connect(
             lambda: self.desktop_pin_requested.emit(self.idx))
 
+        self.delete_btn = QToolButton()
+        self.delete_btn.setObjectName("galleryDelete")
+        self.delete_btn.setIcon(make_icon("trash"))
+        self.delete_btn.setFixedSize(22, 22)
+        self.delete_btn.setCursor(Qt.PointingHandCursor)
+        self.delete_btn.setToolTip(tr("删除截图 (Delete)"))
+        self.delete_btn.clicked.connect(lambda: self.delete_requested.emit(self.idx))
+
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(3)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.pin_btn)
         title_row.addWidget(self.desktop_btn)
+        title_row.addWidget(self.delete_btn)
 
         meta = size_text + (f" · {created}" if created else "")
         self.meta = QLabel()
@@ -133,6 +143,7 @@ class _GalleryPreview(QFrame):
 
     closed = Signal()
     edit_requested = Signal()
+    delete_requested = Signal()
     navigate = Signal(int, int)  # 方向向量：左(-1,0)、右(1,0)、上(0,-1)、下(0,1)
 
     def __init__(self, parent=None):
@@ -266,6 +277,10 @@ class _GalleryPreview(QFrame):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_requested.emit()
+            e.accept()
+            return
         if e.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             vector = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
                       Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}[e.key()]
@@ -290,6 +305,7 @@ class GalleryView(QWidget):
     edit_requested = Signal(int)
     pin_toggled = Signal(int)
     desktop_pin_requested = Signal(int)
+    delete_requested = Signal(int)
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -370,6 +386,7 @@ class GalleryView(QWidget):
         self._preview = _GalleryPreview(self)
         self._preview.closed.connect(self.close_preview)
         self._preview.edit_requested.connect(self._request_preview_edit)
+        self._preview.delete_requested.connect(self._request_preview_delete)
         self._preview.navigate.connect(self._navigate_preview)
         self._preview.hide()
 
@@ -412,6 +429,10 @@ class GalleryView(QWidget):
     def _request_preview_edit(self):
         if self.preview_index() >= 0:
             self.edit_requested.emit(self.preview_index())
+
+    def _request_preview_delete(self):
+        if self.preview_index() >= 0:
+            self.delete_requested.emit(self.preview_index())
 
     def _spatial_target(self, idx: int, dx: int, dy: int) -> int:
         """按卡片中心坐标找指定方向最近项；垂直偏移惩罚用于优先同列。"""
@@ -456,6 +477,8 @@ class GalleryView(QWidget):
     def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
         """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
         self._preview_index = idx
+        self._current_item_idx = idx
+        self._mark_current_card()
         self._preview.set_content(title, meta, pixmap)
         self._preview.setGeometry(self.rect())
         self._preview.show()
@@ -633,6 +656,7 @@ class GalleryView(QWidget):
         card.activated.connect(self.activated)
         card.pin_toggled.connect(self.pin_toggled)
         card.desktop_pin_requested.connect(self.desktop_pin_requested)
+        card.delete_requested.connect(self.delete_requested)
         self._enable_pinned_wheel(card)
         for child in card.findChildren(QWidget):
             self._enable_pinned_wheel(child)
@@ -754,6 +778,11 @@ class GalleryView(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            if self._current_item_idx >= 0:
+                self.delete_requested.emit(self._current_item_idx)
+                e.accept()
+                return
         if e.key() == Qt.Key_Escape:
             if self.preview_visible():
                 self.close_preview()

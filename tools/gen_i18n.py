@@ -232,6 +232,7 @@ EN = {
     "照片墙最新优先与 PIN": "Latest-first Gallery and Pinning",
     "置顶卡片固定且更紧凑": "Sticky, Compact Pinned Cards",
     "桌面 PIN 自由等比缩放": "Proportional Desktop Pin Resizing",
+    "标注缩略图懒加载提速": "Faster Lazy Loading for Annotated Thumbnails",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
@@ -240,6 +241,10 @@ EN = {
     "照片墙置顶": "Pin to Gallery Top",
     "取消照片墙置顶": "Unpin from Gallery Top",
     "钉到桌面": "Pin to Desktop",
+    "删除截图 (Delete)": "Delete Screenshot (Delete)",
+    "删除截图": "Delete Screenshot",
+    "确定删除「{}」吗？此操作会关闭该截图，无法撤销。":
+        "Delete \"{}\"? This closes the screenshot and cannot be undone.",
     "拖动移动 · 边缘按比例缩放 · Ctrl+滚轮缩放\n滚轮调透明度 · 双击 / Esc 关闭":
         "Drag to move · Drag edges to resize proportionally · Ctrl+wheel to zoom\nWheel adjusts opacity · Double-click / Esc to close",
     "在画布和全部截图视图之间切换；点击截图可临时放大":
