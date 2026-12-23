@@ -230,6 +230,7 @@ EN = {
     "双视图照片墙工作流": "Dual-view Gallery Workflow",
     "单实例与大图快捷导航": "Single Instance and Quick Large-image Navigation",
     "照片墙最新优先与 PIN": "Latest-first Gallery and Pinning",
+    "置顶卡片固定且更紧凑": "Sticky, Compact Pinned Cards",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----

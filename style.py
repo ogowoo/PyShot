@@ -619,6 +619,8 @@ QLabel#galleryEmpty {{
 }}
 QScrollArea#galleryScroll {{ background: transparent; border: none; }}
 QWidget#galleryInner {{ background: transparent; }}
+QScrollArea#galleryPinnedScroll {{ background: transparent; border: none; }}
+QWidget#galleryPinnedInner {{ background: transparent; }}
 QFrame#galleryCard {{
     background: {surface};
     border: 1px solid {border};

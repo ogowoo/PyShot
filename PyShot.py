@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.33 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.33.1 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：照片墙最新优先与 PIN
+本版主题：置顶卡片固定且更紧凑
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -728,6 +728,7 @@ TABLE = {
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
     "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
     "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
+    "置顶卡片固定且更紧凑": ("置頂卡片固定且更緊湊", "Sticky, Compact Pinned Cards"),
 }
 
 
@@ -1271,10 +1272,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.33"
+APP_VERSION = "2.33.1"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "照片墙最新优先与 PIN"
+VERSION_TITLE = "置顶卡片固定且更紧凑"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-22"
@@ -5039,6 +5040,8 @@ QLabel#galleryEmpty {{
 }}
 QScrollArea#galleryScroll {{ background: transparent; border: none; }}
 QWidget#galleryInner {{ background: transparent; }}
+QScrollArea#galleryPinnedScroll {{ background: transparent; border: none; }}
+QWidget#galleryPinnedInner {{ background: transparent; }}
 QFrame#galleryCard {{
     background: {surface};
     border: 1px solid {border};
@@ -5895,6 +5898,9 @@ GALLERY_FOOTER_H = 46             # 标题 + 尺寸/时间两行的高度
 # 第一批立即建（打开就能看到内容），其余每次事件循环再补几张。
 GALLERY_FIRST_BATCH = 6
 GALLERY_BATCH = 6
+PINNED_CARD_W = 180
+PINNED_IMAGE_H = 84
+PINNED_STRIP_H = PINNED_IMAGE_H + GALLERY_FOOTER_H + 30
 
 
 class _GalleryCard(QFrame):
@@ -6180,6 +6186,25 @@ class GalleryView(QWidget):
         head.addWidget(self.back)
         root.addLayout(head)
 
+        # 置顶区独立于纵向瀑布流：普通内容滚动时它始终留在窗口顶部。
+        # 多张置顶用横向滚动，避免把主视图挤没。
+        self.pinned_scroll = QScrollArea()
+        self.pinned_scroll.setObjectName("galleryPinnedScroll")
+        self.pinned_scroll.setWidgetResizable(True)
+        self.pinned_scroll.setFrameShape(QFrame.NoFrame)
+        self.pinned_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.pinned_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.pinned_scroll.setFixedHeight(PINNED_STRIP_H)
+        self.pinned_inner = QWidget()
+        self.pinned_inner.setObjectName("galleryPinnedInner")
+        self.pinned_box = QHBoxLayout(self.pinned_inner)
+        self.pinned_box.setContentsMargins(0, 4, 0, 4)
+        self.pinned_box.setSpacing(GALLERY_GAP)
+        self.pinned_scroll.setWidget(self.pinned_inner)
+        root.addWidget(self.pinned_scroll)
+        self.pinned_scroll.hide()
+        self._normal_items = []
+
         self.scroll = QScrollArea()
         self.scroll.setObjectName("galleryScroll")
         self.scroll.setWidgetResizable(True)
@@ -6255,12 +6280,12 @@ class GalleryView(QWidget):
         current = next((c for c in cards if c.idx == idx), None)
         if current is None:
             return idx
-        origin = current.mapTo(self.inner, current.rect().center())
+        origin = current.mapTo(self, current.rect().center())
         best = None
         for card in cards:
             if card is current:
                 continue
-            center = card.mapTo(self.inner, card.rect().center())
+            center = card.mapTo(self, card.rect().center())
             primary = ((center.x() - origin.x()) * dx if dx else
                        (center.y() - origin.y()) * dy)
             if primary <= 0:
@@ -6336,6 +6361,11 @@ class GalleryView(QWidget):
         card = next((c for c in self.cards() if c.idx == idx), None)
         if card is None:
             return
+        if card in self.pinned_inner.findChildren(_GalleryCard):
+            self.pinned_scroll.ensureWidgetVisible(card, GALLERY_GAP, GALLERY_GAP)
+            self._pending_focus_idx = -1
+            self.setFocus(Qt.OtherFocusReason)
+            return
         # ensureWidgetVisible 只做最小滚动，而且在分批布局尚未稳定时可能被
         # 后续重排覆盖。按内容坐标把目标卡片居中，结果更明确、可验证。
         self.cols_box.activate()
@@ -6356,8 +6386,9 @@ class GalleryView(QWidget):
         self._preview.retranslate()
 
     def cards(self) -> list:
-        """当前布局里的所有卡片（测试用）。"""
-        return self.inner.findChildren(_GalleryCard)
+        """置顶区 + 普通瀑布流的全部卡片（测试与方向键共用）。"""
+        return (self.pinned_inner.findChildren(_GalleryCard)
+                + self.inner.findChildren(_GalleryCard))
 
     # ---------- 布局 ----------
     def resizeEvent(self, e):
@@ -6390,17 +6421,82 @@ class GalleryView(QWidget):
                 w.setParent(None)
                 w.deleteLater()
 
+    def _clear_pinned(self):
+        while self.pinned_box.count():
+            it = self.pinned_box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _build_pinned(self):
+        """重建固定置顶区，并返回留给下方瀑布流的项目。"""
+        self._clear_pinned()
+        pinned = [item for item in self._items if item.get("pinned")]
+        self._normal_items = [item for item in self._items
+                              if not item.get("pinned")]
+        for item in pinned:
+            card = self._make_card(item, PINNED_CARD_W, PINNED_IMAGE_H)
+            self.pinned_box.addWidget(card)
+        self.pinned_box.addStretch(1)
+        self.pinned_scroll.setVisible(bool(pinned))
+
+    def _make_card(self, item: dict, img_w: int,
+                   fixed_img_h: int | None = None) -> _GalleryCard:
+        thumb = None
+        fn = item.get("thumb_fn")
+        if callable(fn):
+            try:
+                thumb = fn()
+            except Exception:              # noqa: BLE001
+                thumb = None
+        if not isinstance(thumb, QPixmap):
+            raw = item.get("thumb")
+            thumb = raw if isinstance(raw, QPixmap) else QPixmap()
+        if not thumb.isNull() and thumb.width() > 0:
+            img_h = (fixed_img_h if fixed_img_h is not None else
+                     max(1, round(img_w * thumb.height() / thumb.width())))
+            shown = thumb.scaled(img_w, img_h, Qt.KeepAspectRatio,
+                                 Qt.SmoothTransformation)
+        else:
+            img_h = fixed_img_h or round(img_w * 9 / 16)
+            shown = QPixmap()
+        card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
+                            shown, item.get("size", ""),
+                            item.get("created", ""), img_w,
+                            pinned=bool(item.get("pinned", False)))
+        card.img.setFixedSize(img_w, img_h)
+        card.setFixedHeight(img_h + GALLERY_FOOTER_H)
+        card.activated.connect(self.activated)
+        card.pin_toggled.connect(self.pin_toggled)
+        card.desktop_pin_requested.connect(self.desktop_pin_requested)
+        return card
+
     def _relayout(self):
         avail = max(1, self.scroll.viewport().width())
         if not self._items:
             self._build_timer.stop()
             self._build = None
             self._clear_columns()
+            self._clear_pinned()
+            self.pinned_scroll.hide()
             self.scroll.hide()
             self.empty.show()
             return
+        self._build_pinned()
+        if not self._normal_items:
+            # 全部都置顶时，只显示固定区，不留一个空的纵向滚动区。
+            self._build_timer.stop()
+            self._build = None
+            self._clear_columns()
+            self.scroll.hide()
+            self.empty.hide()
+            self._built_all = True
+            if self._pending_focus_idx >= 0:
+                QTimer.singleShot(0, self._scroll_to_pending)
+            return
         cols = max(1, (avail + GALLERY_GAP) // (GALLERY_MIN_W + GALLERY_GAP))
-        cols = min(cols, len(self._items))
+        cols = min(cols, len(self._normal_items))
         col_w = max(1, (avail - GALLERY_GAP * (cols - 1)) // cols)
         geom = (cols, col_w)
         # 宽度只差几个像素时列数/列宽基本没变：卡片不用全部重建
@@ -6431,7 +6527,8 @@ class GalleryView(QWidget):
         self.cols_box.addStretch(1)
 
         self._build = {"layouts": col_layouts, "heights": [0] * cols,
-                       "index": 0, "cols": cols, "img_w": img_w}
+                       "index": 0, "cols": cols, "img_w": img_w,
+                       "items": self._normal_items}
         self._last_geom = geom
         self._last_count = len(self._items)
         if self._current_item_idx >= 0:
@@ -6449,44 +6546,20 @@ class GalleryView(QWidget):
         layouts = st["layouts"]
         heights = st["heights"]
         img_w = st["img_w"]
-        while st["index"] < len(self._items) and limit > 0:
-            item = self._items[st["index"]]
+        items = st["items"]
+        while st["index"] < len(items) and limit > 0:
+            item = items[st["index"]]
             st["index"] += 1
             limit -= 1
-            thumb = None
-            fn = item.get("thumb_fn")
-            if callable(fn):
-                try:
-                    thumb = fn()
-                except Exception:              # noqa: BLE001
-                    thumb = None
-            if not isinstance(thumb, QPixmap):
-                raw = item.get("thumb")
-                thumb = raw if isinstance(raw, QPixmap) else QPixmap()
-            if not thumb.isNull() and thumb.width() > 0:
-                img_h = max(1, round(img_w * thumb.height() / thumb.width()))
-                shown = thumb.scaled(img_w, img_h, Qt.KeepAspectRatio,
-                                     Qt.SmoothTransformation)
-            else:
-                img_h = round(img_w * 9 / 16)  # 没有缩略图：占个 16:9 空位
-                shown = QPixmap()
-            card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
-                                shown, item.get("size", ""),
-                                item.get("created", ""), img_w,
-                                pinned=bool(item.get("pinned", False)))
-            card.img.setFixedSize(img_w, img_h)
-            card.setFixedHeight(img_h + GALLERY_FOOTER_H)
-            card.activated.connect(self.activated)
-            card.pin_toggled.connect(self.pin_toggled)
-            card.desktop_pin_requested.connect(self.desktop_pin_requested)
+            card = self._make_card(item, img_w)
             # 瀑布流：放进当前最矮的一列
             col = min(range(cols), key=lambda i: heights[i])
             layouts[col].insertWidget(layouts[col].count() - 1, card)
-            heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+            heights[col] += card.height() + GALLERY_GAP
         self._mark_current_card()
         if self._pending_focus_idx >= 0:
             QTimer.singleShot(0, self._scroll_to_pending)
-        if st["index"] >= len(self._items):
+        if st["index"] >= len(items):
             self._built_all = True
             self._build_timer.stop()
             if self._current_item_idx >= 0:

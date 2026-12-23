@@ -704,4 +704,5 @@ TABLE = {
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
     "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
     "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
+    "置顶卡片固定且更紧凑": ("置頂卡片固定且更緊湊", "Sticky, Compact Pinned Cards"),
 }

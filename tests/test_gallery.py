@@ -36,6 +36,7 @@ from PySide6.QtWidgets import QApplication, QListWidget
 app = QApplication.instance() or QApplication([])
 
 from editor import EditorWindow
+from gallery import GalleryView, _GalleryPreview, _GalleryCard
 from shapes import RectShape
 
 failures = []
@@ -121,6 +122,21 @@ restored_pin.restore_session(win.session_tabs())
 check("照片墙置顶状态可恢复",
       restored_pin.tabs.widget(2).widget()._pinned is True)
 restored_pin.close()
+pinned_card = next(c for c in win.gallery.cards() if c.idx == 2)
+check("置顶卡片进入独立固定区",
+      win.gallery.pinned_scroll.isVisible()
+      and pinned_card in win.gallery.pinned_inner.findChildren(_GalleryCard)
+      and pinned_card not in win.gallery.inner.findChildren(_GalleryCard))
+check("置顶卡片使用紧凑尺寸",
+      pinned_card.width() == 200 and pinned_card.height() == 130
+      and win.gallery.pinned_scroll.height() == 160,
+      f"card={pinned_card.width()}x{pinned_card.height()} "
+      f"strip={win.gallery.pinned_scroll.height()}")
+win.gallery.scroll.verticalScrollBar().setValue(
+    win.gallery.scroll.verticalScrollBar().maximum())
+app.processEvents()
+check("普通瀑布流滚动时置顶卡片仍留在窗口前部",
+      pinned_card.isVisible() and win.gallery.pinned_scroll.isVisible())
 desktop_pins = []
 win.pin_requested.connect(desktop_pins.append)
 card = next(c for c in win.gallery.cards() if c.idx == 3)
@@ -135,6 +151,21 @@ card = next(c for c in win.gallery.cards() if c.idx == 2)
 card.pin_btn.click()
 app.processEvents()
 check("取消置顶后恢复最新截图在最前", win.gallery._items[0]["idx"] == 5)
+check("取消置顶后卡片回到普通瀑布流",
+      not win.gallery.pinned_scroll.isVisible()
+      and any(c.idx == 2 for c in win.gallery.inner.findChildren(_GalleryCard)))
+# 全部置顶时只显示固定区，不留下空的纵向滚动区。
+for i in range(win.tabs.count()):
+    win.tabs.widget(i).widget()._pinned = True
+win._refresh_gallery()
+app.processEvents()
+check("全部置顶时不显示空的普通滚动区",
+      win.gallery.pinned_scroll.isVisible() and not win.gallery.scroll.isVisible()
+      and len(win.gallery.cards()) == 6)
+for i in range(win.tabs.count()):
+    win.tabs.widget(i).widget()._pinned = False
+win._refresh_gallery()
+app.processEvents()
 cards = win.gallery.cards()
 
 # ---------- 2) 瀑布流：多列 + 按最矮列分配 ----------
@@ -326,7 +357,6 @@ check("编辑后浮动大图也显示最新标注",
 edited.close()
 
 # ---------- 5.0) 小窗口悬浮层：两个动作按钮必须完整可见 ----------
-from gallery import GalleryView, _GalleryPreview, _GalleryCard
 
 # 固定空间布局：中间卡片与上下行故意错开，验证不是按 idx 线性切换。
 spatial = GalleryView()
