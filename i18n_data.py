@@ -653,6 +653,7 @@ TABLE = {
     "照片墙置顶": ("照片牆置頂", "Pin to Gallery Top"),
     "取消照片墙置顶": ("取消照片牆置頂", "Unpin from Gallery Top"),
     "钉到桌面": ("釘到桌面", "Pin to Desktop"),
+    "拖动移动 · 边缘按比例缩放 · Ctrl+滚轮缩放\n滚轮调透明度 · 双击 / Esc 关闭": ("拖動移動 · 邊緣按比例縮放 · Ctrl+滾輪縮放\n滾輪調透明度 · 雙擊 / Esc 關閉", "Drag to move · Drag edges to resize proportionally · Ctrl+wheel to zoom\nWheel adjusts opacity · Double-click / Esc to close"),
     "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
@@ -705,4 +706,5 @@ TABLE = {
     "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
     "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
     "置顶卡片固定且更紧凑": ("置頂卡片固定且更緊湊", "Sticky, Compact Pinned Cards"),
+    "桌面 PIN 自由等比缩放": ("桌面 PIN 自由等比縮放", "Proportional Desktop Pin Resizing"),
 }

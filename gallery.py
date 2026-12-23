@@ -17,7 +17,7 @@
 再点大图 / 空白处 / Esc → 回到照片墙，原滚动位置不变；
 照片墙的 Esc / 「返回编辑」按钮 → 发出 closed()。
 """
-from PySide6.QtCore import Qt, QTimer, Signal, QPoint
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QEvent
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout,
@@ -337,6 +337,9 @@ class GalleryView(QWidget):
         self.pinned_box.setContentsMargins(0, 4, 0, 4)
         self.pinned_box.setSpacing(GALLERY_GAP)
         self.pinned_scroll.setWidget(self.pinned_inner)
+        for widget in (self.pinned_scroll, self.pinned_scroll.viewport(),
+                       self.pinned_inner):
+            self._enable_pinned_wheel(widget)
         root.addWidget(self.pinned_scroll)
         self.pinned_scroll.hide()
         self._normal_items = []
@@ -527,6 +530,30 @@ class GalleryView(QWidget):
                 + self.inner.findChildren(_GalleryCard))
 
     # ---------- 布局 ----------
+    def _enable_pinned_wheel(self, widget):
+        """让滚动区、卡片和按钮上的滚轮统一驱动横向滚动条。"""
+        widget.setProperty("_gallery_pinned_wheel", True)
+        widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Wheel
+                and watched.property("_gallery_pinned_wheel") is True):
+            bar = self.pinned_scroll.horizontalScrollBar()
+            if bar.maximum() <= bar.minimum():
+                return False
+            pixel = event.pixelDelta()
+            if pixel.x() or pixel.y():
+                step = pixel.x() if pixel.x() else -pixel.y()
+                bar.setValue(bar.value() + step)
+            else:
+                angle = event.angleDelta()
+                step = angle.x() if angle.x() else -angle.y()
+                distance = max(60, self.pinned_scroll.viewport().width() // 3)
+                bar.setValue(bar.value() + round(step * distance / 120))
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         if self.preview_visible():
@@ -606,6 +633,9 @@ class GalleryView(QWidget):
         card.activated.connect(self.activated)
         card.pin_toggled.connect(self.pin_toggled)
         card.desktop_pin_requested.connect(self.desktop_pin_requested)
+        self._enable_pinned_wheel(card)
+        for child in card.findChildren(QWidget):
+            self._enable_pinned_wheel(child)
         return card
 
     def _relayout(self):

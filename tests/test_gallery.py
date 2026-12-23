@@ -28,8 +28,8 @@ import i18n
 i18n.SETTINGS_PATH = _tmp / "settings.json"
 i18n.reset_cache()
 
-from PySide6.QtCore import Qt, QRectF, QPoint
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import Qt, QRectF, QPoint, QPointF
+from PySide6.QtGui import QColor, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QListWidget
 
@@ -162,6 +162,22 @@ app.processEvents()
 check("全部置顶时不显示空的普通滚动区",
       win.gallery.pinned_scroll.isVisible() and not win.gallery.scroll.isVisible()
       and len(win.gallery.cards()) == 6)
+# 窗口收窄到必须横向滚动，把纵向滚轮事件直接发到卡片按钮上。
+win.resize(700, 650)
+win.gallery.pinned_scroll.setFixedWidth(300)
+QTest.qWait(50)
+app.processEvents()
+hbar = win.gallery.pinned_scroll.horizontalScrollBar()
+hbar.setValue(0)
+card = win.gallery.pinned_inner.findChildren(_GalleryCard)[0]
+local = card.pin_btn.rect().center()
+wheel = QWheelEvent(QPointF(local), QPointF(card.pin_btn.mapToGlobal(local)),
+                    QPoint(0, 0), QPoint(0, -120), Qt.NoButton,
+                    Qt.NoModifier, Qt.NoScrollPhase, False)
+QApplication.sendEvent(card.pin_btn, wheel)
+app.processEvents()
+check("置顶卡片按钮上的滚轮会驱动横向滚动", hbar.value() > 0,
+      f"scroll={hbar.value()} max={hbar.maximum()}")
 for i in range(win.tabs.count()):
     win.tabs.widget(i).widget()._pinned = False
 win._refresh_gallery()
