@@ -136,6 +136,33 @@ check("点卡片弹出对应浮动大图",
       f"visible={win.gallery.preview_visible()} idx={win.gallery.preview_index()}")
 check("浮动预览不改变当前编辑标签", win.tabs.currentIndex() == previous_tab,
       str(win.tabs.currentIndex()))
+# 方向键在大图内直接切换，首尾不循环。
+QTest.keyClick(win.gallery._preview, Qt.Key_Left)
+app.processEvents()
+check("大图左方向键切到上一张",
+      win.gallery.preview_visible() and win.gallery.preview_index() == 2
+      and win.gallery._preview._title_text == win.tabs.tabText(2),
+      f"idx={win.gallery.preview_index()}")
+QTest.keyClick(win.gallery._preview, Qt.Key_Right)
+app.processEvents()
+check("大图右方向键切到下一张", win.gallery.preview_index() == 3,
+      str(win.gallery.preview_index()))
+QTest.keyClick(win.gallery._preview, Qt.Key_Up)
+app.processEvents()
+check("上方向键按位置导航，没有上方卡片时停住", win.gallery.preview_index() == 3)
+QTest.keyClick(win.gallery._preview, Qt.Key_Down)
+app.processEvents()
+check("下方向键寻找最近的下方卡片", win.gallery.preview_index() == 5)
+win.gallery.activated.emit(0)
+QTest.keyClick(win.gallery._preview, Qt.Key_Left)
+app.processEvents()
+check("第一张继续按左不会循环到末尾", win.gallery.preview_index() == 0)
+win.gallery.activated.emit(5)
+QTest.keyClick(win.gallery._preview, Qt.Key_Right)
+app.processEvents()
+check("顺序导航到最后一张后继续按右会停住", win.gallery.preview_index() == 5)
+win.gallery.activated.emit(3)
+app.processEvents()
 QTest.mouseClick(win.gallery._preview.image, Qt.LeftButton)
 app.processEvents()
 check("再点大图返回照片墙",
@@ -272,7 +299,23 @@ check("编辑后浮动大图也显示最新标注",
 edited.close()
 
 # ---------- 5.0) 小窗口悬浮层：两个动作按钮必须完整可见 ----------
-from gallery import _GalleryPreview
+from gallery import GalleryView, _GalleryPreview, _GalleryCard
+
+# 固定空间布局：中间卡片与上下行故意错开，验证不是按 idx 线性切换。
+spatial = GalleryView()
+for idx, x, y in [(0, 0, 0), (1, 200, 0), (2, 400, 0),
+                  (3, 0, 220), (4, 200, 260), (5, 400, 220),
+                  (6, 0, 480), (7, 200, 540)]:
+    card = _GalleryCard(idx, str(idx), QPixmap(), "", "", 100, spatial.inner)
+    card.setGeometry(x, y, 180, 100)
+check("空间向上优先同列卡片", spatial._spatial_target(4, 0, -1) == 1)
+check("空间向下优先同列卡片", spatial._spatial_target(4, 0, 1) == 7)
+check("空间左右按相邻卡片切换", spatial._spatial_target(4, -1, 0) == 3
+      and spatial._spatial_target(4, 1, 0) == 5)
+check("空间方向没有卡片时保持当前", spatial._spatial_target(0, -1, 0) == 0)
+spatial.close()
+
+# ---------- 5.0) 小窗口悬浮层：两个动作按钮必须完整可见 ----------
 small_preview = _GalleryPreview()
 small_preview.resize(380, 300)
 small_preview.show()
@@ -294,6 +337,18 @@ check("宽窗口恢复完整按钮与元信息",
       small_preview.edit.text() == "编辑此截图 (Enter)"
       and small_preview.back.text() == "返回全部截图 (Esc)"
       and small_preview.meta.isVisible())
+small_preview.set_content("小图", "", solid(200, 120))
+app.processEvents()
+shown = small_preview.image.pixmap()
+check("小图在大窗口中保持原始尺寸", shown.width() == 200 and shown.height() == 120,
+      f"{shown.width()}x{shown.height()}")
+small_preview.set_content("大图", "", solid(2000, 1000))
+app.processEvents()
+shown = small_preview.image.pixmap()
+check("大图超出窗口时等比缩小适应",
+      0 < shown.width() < 2000 and shown.height() == shown.width() // 2
+      and shown.width() <= small_preview.image.width(),
+      f"{shown.width()}x{shown.height()} / viewport={small_preview.image.width()}")
 small_preview.close()
 
 # ---------- 5.1) 上百张截图：分批渲染，不一次性冻住 ----------

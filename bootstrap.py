@@ -30,6 +30,10 @@ REQUIRED_PACKAGES = [
 # 国内镜像（默认仅在直连失败时使用）
 DEFAULT_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
+# Windows 用户会话内单实例：Local 不跨 RDP 用户会话，避免不同用户互相干扰。
+INSTANCE_MUTEX_NAME = r"Local\PyShot-ogowoo-single-instance"
+ERROR_ALREADY_EXISTS = 183
+
 
 def bundled_libs() -> Path | None:
     """程序旁边的内嵌依赖目录（便携版/内嵌版用，存在就不需要 pip）。"""
@@ -109,6 +113,46 @@ def pip_install(packages, mirror: str | None = None, runner=None,
         except Exception as ex:  # noqa: BLE001
             print(tr("[PyShot] pip 执行失败：{}", ex))
     return False
+
+
+def acquire_single_instance(name: str | None = None):
+    """返回首个实例的互斥锁句柄；已有实例返回 None。
+
+    API 失败或非 Windows 返回 0（允许启动，避免锁机制故障把用户挡在门外）。
+    调用方必须保存返回句柄直到退出；进程死亡时 Windows 也会自动回收。
+    """
+    if os.name != "nt":
+        return 0
+    import ctypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool,
+                                     ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        ctypes.set_last_error(0)
+        handle = k32.CreateMutexW(None, False, name or INSTANCE_MUTEX_NAME)
+        if not handle:
+            return 0
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle(ctypes.c_void_p(handle))
+            return None
+        return handle
+    except Exception:
+        return 0
+
+
+def release_single_instance(handle):
+    """关闭首个实例的命名互斥锁句柄；0 / None 无需处理。"""
+    if not handle or os.name != "nt":
+        return
+    import ctypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:
+        pass
 
 
 def alert(title: str, message: str):

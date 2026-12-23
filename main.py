@@ -23,7 +23,9 @@ import time
 from pathlib import Path
 
 # 依赖自举：缺 PySide6 / numpy 时自动 pip 安装（必须在导入 PySide6 之前）
-from bootstrap import deps_report, ensure_deps, hide_own_console, relaunch_with_pythonw
+from bootstrap import (acquire_single_instance, deps_report, ensure_deps,
+                       hide_own_console, release_single_instance,
+                       relaunch_with_pythonw)
 
 if not ensure_deps():
     raise SystemExit(1)
@@ -2248,6 +2250,15 @@ def main():
     if relaunch_with_pythonw():
         return
 
+    # 必须先于 QApplication / 全局热键注册：第二个实例只提示并退出，
+    # 不抢第一个实例的 WM_HOTKEY，也不争用会话缓存。
+    _instance_handle = acquire_single_instance()
+    if _instance_handle is None:
+        from bootstrap import alert
+        alert(tr("PyShot 已在运行"),
+              tr("请使用系统托盘里已经运行的 PyShot。\n重复启动会争用全局截图热键。"))
+        return
+
     # 双击启动时自带的黑色控制台：藏起来（终端里启动的不动；
     # 想看输出就设 PYSHOT_CONSOLE=1，或从终端里跑）
     _console_state = hide_own_console()
@@ -2328,7 +2339,11 @@ def main():
                  f"（热键={core.hotkey_text or '无'}）")
         core.schedule_boot()
 
-    sys.exit(app.exec())
+    try:
+        _exit_code = app.exec()
+    finally:
+        release_single_instance(_instance_handle)
+    sys.exit(_exit_code)
 
 
 if __name__ == "__main__":

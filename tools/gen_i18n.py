@@ -216,6 +216,10 @@ EN = {
     "[PyShot] 热键注册失败，已尝试：{}":
         "Hotkey registration failed; tried: {}",
     "[PyShot] 收到 Ctrl+C，正在退出…": "Ctrl+C received, exiting…",
+    "PyShot 已在运行": "PyShot is already running",
+    "请使用系统托盘里已经运行的 PyShot。\n重复启动会争用全局截图热键。":
+        "Use the PyShot instance already running in the system tray.\nStarting another instance would compete for the global capture hotkeys.",
+
     # ---- 版本主题（version.py）----
     "主题、快速保存与活动窗口截图":
         "Themes, Quick Save, and Active-Window Capture",
@@ -224,6 +228,7 @@ EN = {
     "照片墙浮动预览": "Floating Gallery Preview",
     "全部截图收敛为视图": "All Screenshots as a View",
     "双视图照片墙工作流": "Dual-view Gallery Workflow",
+    "单实例与大图快捷导航": "Single Instance and Quick Large-image Navigation",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
@@ -234,7 +239,7 @@ EN = {
     "单击放大 · Esc 返回编辑": "Click to enlarge · Esc to return to the editor",
     "返回全部截图 (Esc)": "Back to All Screenshots (Esc)",
     "编辑此截图 (Enter)": "Edit This Screenshot (Enter)",
-    "单击返回全部截图 · Enter 编辑": "Click to return to All Screenshots · Enter to edit",
+    "←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑": "←→ in order · ↑↓ by position · Click to go back · Enter to edit",
     "按 Esc 返回全部截图": "Press Esc to return to All Screenshots",
     "{} × {} · 第 {} / {} 张": "{} × {} · {} / {}",
     "返回编辑 (Esc)": "Back to Editor (Esc)",

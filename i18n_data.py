@@ -654,7 +654,7 @@ TABLE = {
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
     "编辑此截图 (Enter)": ("編輯此截圖 (Enter)", "Edit This Screenshot (Enter)"),
-    "单击返回全部截图 · Enter 编辑": ("單擊返回全部截圖 · Enter 編輯", "Click to return to All Screenshots · Enter to edit"),
+    "←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑": ("←→順序 · ↑↓位置 · 單擊返回 · Enter 編輯", "←→ in order · ↑↓ by position · Click to go back · Enter to edit"),
     "按 Esc 返回全部截图": ("按 Esc 返回全部截圖", "Press Esc to return to All Screenshots"),
     "{} × {} · 第 {} / {} 张": ("{} × {} · 第 {} / {} 張", "{} × {} · {} / {}"),
     "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
@@ -690,10 +690,14 @@ TABLE = {
     "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）": ("對比 GitHub 上的最新版本；有 git 就直接拉取，沒有則下载源碼包覆蓋（單檔案版替換自身）", "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)"),
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
+    "PyShot 已在运行": ("PyShot 已在執行", "PyShot is already running"),
+    "请使用系统托盘里已经运行的 PyShot。\n重复启动会争用全局截图热键。": ("請使用系統匣裡已經執行的 PyShot。\n重複啟動會爭用全域截圖熱鍵。", "Use the PyShot instance already running in the system tray.\nStarting another instance would compete for the global capture hotkeys."),
+
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
     "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
     "照片墙浮动预览": ("照片牆浮動預覽", "Floating Gallery Preview"),
     "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
+    "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
 }

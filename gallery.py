@@ -100,6 +100,7 @@ class _GalleryPreview(QFrame):
 
     closed = Signal()
     edit_requested = Signal()
+    navigate = Signal(int, int)  # 方向向量：左(-1,0)、右(1,0)、上(0,-1)、下(0,1)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -145,7 +146,7 @@ class _GalleryPreview(QFrame):
         self.image.clicked.connect(self.closed)
         root.addWidget(self.image, 1)
 
-        self.hint = QLabel(tr("单击返回全部截图 · Enter 编辑"))
+        self.hint = QLabel(tr("←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑"))
         self.hint.setObjectName("galleryPreviewMeta")
         self.hint.setAlignment(Qt.AlignCenter)
         root.addWidget(self.hint)
@@ -173,7 +174,9 @@ class _GalleryPreview(QFrame):
         logical_h = max(1.0, self._pixmap.height() / dpr)
         avail_w = max(32, self.image.width() - 8)
         avail_h = max(32, self.image.height() - 8)
-        scale = min(avail_w / logical_w, avail_h / logical_h)
+        # 小图保持 100%，不为了填满窗口而放大；只有超出可用区域的大图
+        # 才等比缩小到窗口内。
+        scale = min(1.0, avail_w / logical_w, avail_h / logical_h)
         target_w = max(1, round(logical_w * scale))
         target_h = max(1, round(logical_h * scale))
         shown = self._pixmap.scaled(
@@ -209,7 +212,7 @@ class _GalleryPreview(QFrame):
             self._title_text, Qt.ElideRight, available))
 
     def retranslate(self):
-        self.hint.setText(tr("单击返回全部截图 · Enter 编辑"))
+        self.hint.setText(tr("←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑"))
         self._update_header()
 
     def resizeEvent(self, e):
@@ -230,6 +233,12 @@ class _GalleryPreview(QFrame):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            vector = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                      Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}[e.key()]
+            self.navigate.emit(*vector)
+            e.accept()
+            return
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.edit_requested.emit()
             e.accept()
@@ -304,6 +313,7 @@ class GalleryView(QWidget):
         self._preview = _GalleryPreview(self)
         self._preview.closed.connect(self.close_preview)
         self._preview.edit_requested.connect(self._request_preview_edit)
+        self._preview.navigate.connect(self._navigate_preview)
         self._preview.hide()
 
         # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
@@ -345,6 +355,46 @@ class GalleryView(QWidget):
     def _request_preview_edit(self):
         if self.preview_index() >= 0:
             self.edit_requested.emit(self.preview_index())
+
+    def _spatial_target(self, idx: int, dx: int, dy: int) -> int:
+        """按卡片中心坐标找指定方向最近项；垂直偏移惩罚用于优先同列。"""
+        cards = self.cards()
+        current = next((c for c in cards if c.idx == idx), None)
+        if current is None:
+            return idx
+        origin = current.mapTo(self.inner, current.rect().center())
+        best = None
+        for card in cards:
+            if card is current:
+                continue
+            center = card.mapTo(self.inner, card.rect().center())
+            primary = ((center.x() - origin.x()) * dx if dx else
+                       (center.y() - origin.y()) * dy)
+            if primary <= 0:
+                continue
+            secondary = (abs(center.y() - origin.y()) if dx else
+                         abs(center.x() - origin.x()))
+            # 同列/同行的偏移优先于斜向但略近的卡片；最后按 idx 稳定决胜。
+            score = (primary + secondary * 3, secondary, primary, card.idx)
+            if best is None or score < best[0]:
+                best = (score, card.idx)
+        return best[1] if best is not None else idx
+
+    def _navigate_preview(self, dx: int, dy: int):
+        """左右按原始顺序逐张切换；上下按瀑布流空间位置找最近卡片。"""
+        if not self.preview_visible():
+            return
+        if dx:
+            indices = [int(item.get("idx", 0)) for item in self._items]
+            if self.preview_index() not in indices:
+                return
+            pos = indices.index(self.preview_index())
+            target_pos = max(0, min(len(indices) - 1, pos + dx))
+            target = indices[target_pos]
+        else:
+            target = self._spatial_target(self.preview_index(), dx, dy)
+        if target != self.preview_index():
+            self.activated.emit(target)
 
     def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
         """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""

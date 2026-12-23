@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.31 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.32 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：双视图照片墙工作流
+本版主题：单实例与大图快捷导航
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -678,7 +678,7 @@ TABLE = {
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
     "编辑此截图 (Enter)": ("編輯此截圖 (Enter)", "Edit This Screenshot (Enter)"),
-    "单击返回全部截图 · Enter 编辑": ("單擊返回全部截圖 · Enter 編輯", "Click to return to All Screenshots · Enter to edit"),
+    "←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑": ("←→順序 · ↑↓位置 · 單擊返回 · Enter 編輯", "←→ in order · ↑↓ by position · Click to go back · Enter to edit"),
     "按 Esc 返回全部截图": ("按 Esc 返回全部截圖", "Press Esc to return to All Screenshots"),
     "{} × {} · 第 {} / {} 张": ("{} × {} · 第 {} / {} 張", "{} × {} · {} / {}"),
     "返回编辑 (Esc)": ("返回編輯 (Esc)", "Back to Editor (Esc)"),
@@ -714,12 +714,16 @@ TABLE = {
     "对比 GitHub 上的最新版本；有 git 就直接拉取，没有则下载源码包覆盖（单文件版替换自身）": ("對比 GitHub 上的最新版本；有 git 就直接拉取，沒有則下载源碼包覆蓋（單檔案版替換自身）", "Compare with the latest release on GitHub; with git it pulls directly, without git it downloads and overlays the source archive (the single-file build replaces itself)"),
     "没装 git 也能更新": ("沒裝 git 也能更新", "Updates work without git"),
 
+    "PyShot 已在运行": ("PyShot 已在執行", "PyShot is already running"),
+    "请使用系统托盘里已经运行的 PyShot。\n重复启动会争用全局截图热键。": ("請使用系統匣裡已經執行的 PyShot。\n重複啟動會爭用全域截圖熱鍵。", "Use the PyShot instance already running in the system tray.\nStarting another instance would compete for the global capture hotkeys."),
+
     "切换不弹窗，大图集不卡": ("切換不彈窗，大圖集不卡", "No pop-up on tab switch; large collections stay smooth"),
     "打开预览不再跳一下": ("開啟預覽不再跳一下", "No more layout jump when opening the gallery"),
     "休眠后多屏截图自动恢复": ("休眠後多螢幕截圖自動恢復", "Multi-monitor capture recovers after sleep"),
     "照片墙浮动预览": ("照片牆浮動預覽", "Floating Gallery Preview"),
     "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
+    "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
 }
 
 
@@ -977,6 +981,10 @@ REQUIRED_PACKAGES = [
 # 国内镜像（默认仅在直连失败时使用）
 DEFAULT_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
+# Windows 用户会话内单实例：Local 不跨 RDP 用户会话，避免不同用户互相干扰。
+INSTANCE_MUTEX_NAME = r"Local\PyShot-ogowoo-single-instance"
+ERROR_ALREADY_EXISTS = 183
+
 
 def bundled_libs() -> Path | None:
     """程序旁边的内嵌依赖目录（便携版/内嵌版用，存在就不需要 pip）。"""
@@ -1056,6 +1064,46 @@ def pip_install(packages, mirror: str | None = None, runner=None,
         except Exception as ex:  # noqa: BLE001
             print(tr("[PyShot] pip 执行失败：{}", ex))
     return False
+
+
+def acquire_single_instance(name: str | None = None):
+    """返回首个实例的互斥锁句柄；已有实例返回 None。
+
+    API 失败或非 Windows 返回 0（允许启动，避免锁机制故障把用户挡在门外）。
+    调用方必须保存返回句柄直到退出；进程死亡时 Windows 也会自动回收。
+    """
+    if os.name != "nt":
+        return 0
+    import ctypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool,
+                                     ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        ctypes.set_last_error(0)
+        handle = k32.CreateMutexW(None, False, name or INSTANCE_MUTEX_NAME)
+        if not handle:
+            return 0
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle(ctypes.c_void_p(handle))
+            return None
+        return handle
+    except Exception:
+        return 0
+
+
+def release_single_instance(handle):
+    """关闭首个实例的命名互斥锁句柄；0 / None 无需处理。"""
+    if not handle or os.name != "nt":
+        return
+    import ctypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:
+        pass
 
 
 def alert(title: str, message: str):
@@ -1219,10 +1267,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.31"
+APP_VERSION = "2.32"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "双视图照片墙工作流"
+VERSION_TITLE = "单实例与大图快捷导航"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-22"
@@ -5899,6 +5947,7 @@ class _GalleryPreview(QFrame):
 
     closed = Signal()
     edit_requested = Signal()
+    navigate = Signal(int, int)  # 方向向量：左(-1,0)、右(1,0)、上(0,-1)、下(0,1)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -5944,7 +5993,7 @@ class _GalleryPreview(QFrame):
         self.image.clicked.connect(self.closed)
         root.addWidget(self.image, 1)
 
-        self.hint = QLabel(tr("单击返回全部截图 · Enter 编辑"))
+        self.hint = QLabel(tr("←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑"))
         self.hint.setObjectName("galleryPreviewMeta")
         self.hint.setAlignment(Qt.AlignCenter)
         root.addWidget(self.hint)
@@ -5972,7 +6021,9 @@ class _GalleryPreview(QFrame):
         logical_h = max(1.0, self._pixmap.height() / dpr)
         avail_w = max(32, self.image.width() - 8)
         avail_h = max(32, self.image.height() - 8)
-        scale = min(avail_w / logical_w, avail_h / logical_h)
+        # 小图保持 100%，不为了填满窗口而放大；只有超出可用区域的大图
+        # 才等比缩小到窗口内。
+        scale = min(1.0, avail_w / logical_w, avail_h / logical_h)
         target_w = max(1, round(logical_w * scale))
         target_h = max(1, round(logical_h * scale))
         shown = self._pixmap.scaled(
@@ -6008,7 +6059,7 @@ class _GalleryPreview(QFrame):
             self._title_text, Qt.ElideRight, available))
 
     def retranslate(self):
-        self.hint.setText(tr("单击返回全部截图 · Enter 编辑"))
+        self.hint.setText(tr("←→顺序 · ↑↓位置 · 单击返回 · Enter 编辑"))
         self._update_header()
 
     def resizeEvent(self, e):
@@ -6029,6 +6080,12 @@ class _GalleryPreview(QFrame):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            vector = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                      Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}[e.key()]
+            self.navigate.emit(*vector)
+            e.accept()
+            return
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.edit_requested.emit()
             e.accept()
@@ -6103,6 +6160,7 @@ class GalleryView(QWidget):
         self._preview = _GalleryPreview(self)
         self._preview.closed.connect(self.close_preview)
         self._preview.edit_requested.connect(self._request_preview_edit)
+        self._preview.navigate.connect(self._navigate_preview)
         self._preview.hide()
 
         # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
@@ -6144,6 +6202,46 @@ class GalleryView(QWidget):
     def _request_preview_edit(self):
         if self.preview_index() >= 0:
             self.edit_requested.emit(self.preview_index())
+
+    def _spatial_target(self, idx: int, dx: int, dy: int) -> int:
+        """按卡片中心坐标找指定方向最近项；垂直偏移惩罚用于优先同列。"""
+        cards = self.cards()
+        current = next((c for c in cards if c.idx == idx), None)
+        if current is None:
+            return idx
+        origin = current.mapTo(self.inner, current.rect().center())
+        best = None
+        for card in cards:
+            if card is current:
+                continue
+            center = card.mapTo(self.inner, card.rect().center())
+            primary = ((center.x() - origin.x()) * dx if dx else
+                       (center.y() - origin.y()) * dy)
+            if primary <= 0:
+                continue
+            secondary = (abs(center.y() - origin.y()) if dx else
+                         abs(center.x() - origin.x()))
+            # 同列/同行的偏移优先于斜向但略近的卡片；最后按 idx 稳定决胜。
+            score = (primary + secondary * 3, secondary, primary, card.idx)
+            if best is None or score < best[0]:
+                best = (score, card.idx)
+        return best[1] if best is not None else idx
+
+    def _navigate_preview(self, dx: int, dy: int):
+        """左右按原始顺序逐张切换；上下按瀑布流空间位置找最近卡片。"""
+        if not self.preview_visible():
+            return
+        if dx:
+            indices = [int(item.get("idx", 0)) for item in self._items]
+            if self.preview_index() not in indices:
+                return
+            pos = indices.index(self.preview_index())
+            target_pos = max(0, min(len(indices) - 1, pos + dx))
+            target = indices[target_pos]
+        else:
+            target = self._spatial_target(self.preview_index(), dx, dy)
+        if target != self.preview_index():
+            self.activated.emit(target)
 
     def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
         """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
@@ -16381,6 +16479,15 @@ def main():
     if relaunch_with_pythonw():
         return
 
+    # 必须先于 QApplication / 全局热键注册：第二个实例只提示并退出，
+    # 不抢第一个实例的 WM_HOTKEY，也不争用会话缓存。
+    _instance_handle = acquire_single_instance()
+    if _instance_handle is None:
+
+        alert(tr("PyShot 已在运行"),
+              tr("请使用系统托盘里已经运行的 PyShot。\n重复启动会争用全局截图热键。"))
+        return
+
     # 双击启动时自带的黑色控制台：藏起来（终端里启动的不动；
     # 想看输出就设 PYSHOT_CONSOLE=1，或从终端里跑）
     _console_state = hide_own_console()
@@ -16461,7 +16568,11 @@ def main():
                  f"（热键={core.hotkey_text or '无'}）")
         core.schedule_boot()
 
-    sys.exit(app.exec())
+    try:
+        _exit_code = app.exec()
+    finally:
+        release_single_instance(_instance_handle)
+    sys.exit(_exit_code)
 
 
 
