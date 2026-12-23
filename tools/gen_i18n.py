@@ -223,6 +223,7 @@ EN = {
         "Waterfall Preview of All Screenshots",
     "照片墙浮动预览": "Floating Gallery Preview",
     "全部截图收敛为视图": "All Screenshots as a View",
+    "双视图照片墙工作流": "Dual-view Gallery Workflow",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
@@ -232,8 +233,9 @@ EN = {
         "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily",
     "单击放大 · Esc 返回编辑": "Click to enlarge · Esc to return to the editor",
     "返回全部截图 (Esc)": "Back to All Screenshots (Esc)",
-    "点击图片或空白处返回全部截图":
-        "Click the image or backdrop to return to All Screenshots",
+    "编辑此截图 (Enter)": "Edit This Screenshot (Enter)",
+    "单击返回全部截图 · Enter 编辑": "Click to return to All Screenshots · Enter to edit",
+    "按 Esc 返回全部截图": "Press Esc to return to All Screenshots",
     "{} × {} · 第 {} / {} 张": "{} × {} · {} / {}",
     "返回编辑 (Esc)": "Back to Editor (Esc)",
     "没有可预览的截图": "No screenshots to preview",
@@ -798,6 +800,9 @@ EN = {
         "Resized to {} × {} (Ctrl+Z to undo)",
     "放大": "Zoom In", "缩小": "Zoom Out", "适应窗口": "Fit to Window",
     "显示左侧工具条": "Show Tool Rail",
+    "显示标签栏": "Show Tab Bar",
+    "编辑时显示传统横向标签栏；关闭后可用状态栏选择器切换截图":
+        "Show the traditional tab bar while editing; when hidden, use the status-bar selector to switch screenshots",
     "工具条可以滚动；嫌占地方就整条收起（工具快捷键依然可用）":
         "The tool rail scrolls; turn it off entirely if you need the space "
         "(tool shortcuts still work)",

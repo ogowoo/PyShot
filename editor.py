@@ -105,6 +105,16 @@ def _rail_visible_setting() -> bool:
     except Exception:                              # noqa: BLE001
         return True
 
+
+def _tab_bar_visible_setting() -> bool:
+    """编辑时是否显示传统横向标签栏（默认收起，照片墙负责多图导航）。"""
+    try:
+        from i18n import get_setting
+        return bool(get_setting(TAB_BAR_VISIBLE_SETTING, False))
+    except Exception:                              # noqa: BLE001
+        return False
+
+
 TOOLS = [
     ("select",    "选择",   "选择并移动已有标注（Delete 删除）"),
     ("rect",      "矩形",   "拖拽画矩形，Shift 画正方形"),
@@ -265,6 +275,7 @@ HANDLE_HIT = 11      # 句柄的点击容差
 RAIL_WIDTH = 50      # 左侧工具条总宽（36 按钮 + 4+4 边距 + 6 滚动条）
 RAIL_MIN_H = 64      # 工具条滚动区最小高度（约一个半按钮，窗口才能压得很矮）
 RAIL_VISIBLE_SETTING = "editor_tool_rail"   # 「显示左侧工具条」开关
+TAB_BAR_VISIBLE_SETTING = "editor_tab_bar_visible"  # 传统标签栏默认收起
 
 
 class FlowLayout(QLayout):
@@ -529,6 +540,8 @@ class Canvas(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self._apply_size()
+        self.shapes_changed.connect(self._invalidate_thumbnail)
+        self.float_changed.connect(self._invalidate_thumbnail)
 
     # ---------- 基础 ----------
     @property
@@ -541,9 +554,15 @@ class Canvas(QWidget):
     def base_pixmap(self, value: QPixmap):
         self._base_pixmap = value
         self._pixmap_rev += 1
+        self._invalidate_thumbnail()
         self._lazy_path = None
         if value is not None and not value.isNull():
             self._lazy_size = value.size()
+
+    def _invalidate_thumbnail(self):
+        """底图或标注变化后，照片墙和标签预览都要重新生成。"""
+        self._thumb_cache = None
+        self._thumb_rev = -1
 
     def is_loaded(self) -> bool:
         return self._base_pixmap is not None
@@ -554,11 +573,15 @@ class Canvas(QWidget):
         return QSize(self._lazy_size)
 
     def thumbnail_pixmap(self, max_w: int = 280, max_h: int = 190) -> QPixmap:
-        """生成/复用缩略图：未解码的历史标签用 QImageReader 按目标尺寸快速解码，不占全量内存。"""
+        """生成/复用含标注的缩略图；未编辑懒加载图仍按目标尺寸快速解码。"""
         if self._thumb_cache is not None and self._thumb_rev == self._pixmap_rev:
             return self._thumb_cache
         pix = QPixmap()
-        if self._base_pixmap is not None and not self._base_pixmap.isNull():
+        if self.shapes or self._float_pix is not None:
+            # 有标注时不能只缩放底图；完整渲染一次后缓存，后续预览继续复用。
+            pix = self.render_result().scaled(
+                max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        elif self._base_pixmap is not None and not self._base_pixmap.isNull():
             pix = self._base_pixmap.scaled(
                 max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         else:
@@ -2280,7 +2303,8 @@ class EditorWindow(QMainWindow):
         self._tab_list_btn.setText("▾")
         self._tab_list_btn.setToolTip(tr("标签列表"))
         self._tab_list_btn.setCursor(Qt.PointingHandCursor)
-        self._tab_list_btn.clicked.connect(self._show_tab_list_popup)
+        self._tab_list_btn.clicked.connect(
+            lambda: self._show_tab_list_popup(self._tab_list_btn))
         self.tabs.setCornerWidget(self._tab_list_btn, Qt.TopRightCorner)
 
         central = QWidget()
@@ -2299,8 +2323,11 @@ class EditorWindow(QMainWindow):
         self.stack.addWidget(self.tabs)
         # 全部截图瀑布流预览页（视图 → 预览全部截图 / Ctrl+Shift+G）
         self._gallery_mode = False
+        self._default_view_decided = False  # 首次显示：多图默认照片墙，单图直接编辑
+        self._return_to_gallery = False     # 从照片墙进编辑后，空闲 Esc 返回照片墙
         self.gallery = GalleryView()
         self.gallery.activated.connect(self._open_gallery_item)
+        self.gallery.edit_requested.connect(self._edit_gallery_item)
         self.gallery.closed.connect(self.close_gallery)
         self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
@@ -2398,12 +2425,66 @@ class EditorWindow(QMainWindow):
         outer.addWidget(card)
         return page
 
+    # ---------- 视图外观：编辑 / 全部截图 ----------
+    def _update_current_tab_button(self):
+        btn = getattr(self, "current_tab_btn", None)
+        if btn is None:
+            return
+        count = self.tabs.count()
+        idx = self.tabs.currentIndex()
+        btn.setEnabled(count > 0)
+        if count <= 0 or idx < 0:
+            btn.setText("0 / 0")
+            btn.setToolTip("")
+            return
+        full_title = self.tabs.tabText(idx)
+        title = btn.fontMetrics().elidedText(full_title, Qt.ElideRight, 150)
+        btn.setText(f"{idx + 1} / {count} · {title}  ▾")
+        btn.setToolTip(full_title + "\n" + tr("标签列表") + " (Ctrl+Tab)")
+
+    def _sync_tab_bar_visibility(self):
+        show = bool(getattr(self, "_tab_bar_visible", _tab_bar_visible_setting()))
+        gallery = bool(getattr(self, "_gallery_mode", False))
+        self.tabs.tabBar().setVisible(show and not gallery)
+        self._tab_list_btn.setVisible(show and not gallery)
+        if not show:
+            self._hide_tab_preview()
+        self._update_current_tab_button()
+        if getattr(self, "current_tab_btn", None) is not None:
+            self.current_tab_btn.setVisible(
+                not show and not gallery and self.tabs.count() > 0)
+
+    def _sync_view_chrome(self):
+        """照片墙只留浏览界面；编辑时恢复绘图工具与状态栏。"""
+        gallery = bool(getattr(self, "_gallery_mode", False))
+        if getattr(self, "_topbar", None) is not None:
+            self._topbar.setVisible(not gallery)
+        self.statusBar().setVisible(not gallery)
+        rail_wanted = bool(getattr(self, "act_rail", None)
+                           and self.act_rail.isChecked())
+        if getattr(self, "tool_scroll", None) is not None:
+            self.tool_scroll.setVisible(not gallery and rail_wanted)
+        self._sync_tab_bar_visibility()
+
+    def set_tab_bar_visible(self, on: bool, persist: bool = True):
+        self._tab_bar_visible = bool(on)
+        if persist:
+            from i18n import set_setting
+            set_setting(TAB_BAR_VISIBLE_SETTING, bool(on))
+        act = getattr(self, "act_tab_bar", None)
+        if act is not None and act.isChecked() != bool(on):
+            act.blockSignals(True)
+            act.setChecked(bool(on))
+            act.blockSignals(False)
+        self._sync_tab_bar_visibility()
+
     def _update_empty_state(self):
         """按有没有标签页切换空状态；并把依赖图片的菜单项置灰。"""
         has = self.tabs.count() > 0
         gallery_action = getattr(self, "act_gallery", None)
         if gallery_action is not None:
             gallery_action.setChecked(bool(getattr(self, "_gallery_mode", False)))
+        self._sync_view_chrome()
         # 瀑布流预览开着时，别被"加标签/关标签"顺手切回画布
         if getattr(self, "_gallery_mode", False):
             try:
@@ -2445,7 +2526,7 @@ class EditorWindow(QMainWindow):
             })
         self.gallery.set_items(items)
 
-    def preview_all(self, checked=False):
+    def preview_all(self, checked=False, preserve: bool = False):
         """视图 → 全部截图：照片墙 → 浮动大图 → 照片墙，Esc 分层返回。"""
         if self.tabs.count() == 0:
             if getattr(self, "act_gallery", None) is not None:
@@ -2454,11 +2535,16 @@ class EditorWindow(QMainWindow):
         self._gallery_mode = True
         if getattr(self, "act_gallery", None) is not None:
             self.act_gallery.setChecked(True)
+        self._sync_view_chrome()
         # 先把预览页切出来（拿到真实宽度），数据在下一帧按真实列数排好
         self.stack.setCurrentWidget(self.gallery)
         self.gallery.show()
         self._refresh_gallery()
-        self.gallery.focus_first()
+        if preserve:
+            target = self.tabs.currentIndex()
+            QTimer.singleShot(0, lambda: self.gallery.focus_item(target))
+        else:
+            self.gallery.focus_first()
 
     def toggle_gallery(self, checked=False):
         """可勾选视图入口：勾选看全部截图，取消勾选回画布。"""
@@ -2472,11 +2558,18 @@ class EditorWindow(QMainWindow):
         if not getattr(self, "_gallery_mode", False):
             return
         self._gallery_mode = False
+        self._return_to_gallery = True
+        self._update_empty_state()
         try:
-            self.gallery.stop_loading()      # 别在后台继续解码上百张缩略图
+            # 必须等视图与工具栏切换完再停：切换过程中的最后一次 resize
+            # 也可能重新排入布局，提前停止会被它重新启动。
+            self.gallery.stop_loading()
         except Exception:                    # noqa: BLE001
             pass
-        self._update_empty_state()
+        # 视图切换不只是换 visible 控件，还要移交键盘焦点；否则焦点停在
+        # 已隐藏的照片墙里，用户必须先鼠标点画布，下一次 Esc 才会生效。
+        if self.canvas is not None:
+            self.canvas.setFocus(Qt.OtherFocusReason)
 
     def _open_gallery_item(self, idx: int):
         """点照片墙卡片 → 浮动显示完整截图（含标注），不切换编辑标签。"""
@@ -2491,6 +2584,16 @@ class EditorWindow(QMainWindow):
             size.width(), size.height(), idx + 1, self.tabs.count())
         self.gallery.show_preview(
             idx, self.tabs.tabText(idx), meta, canvas.render_result())
+
+    def _edit_gallery_item(self, idx: int):
+        """大图中按 Enter / 编辑按钮：进入对应标签，空闲 Esc 再回照片墙。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        self.close_gallery()
+        self.tabs.setCurrentIndex(idx)
+        if self.canvas is not None:
+            self.canvas.setFocus(Qt.OtherFocusReason)
+        self.statusBar().showMessage(tr("按 Esc 返回全部截图"), 4000)
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -2643,6 +2746,14 @@ class EditorWindow(QMainWindow):
         self.act_zoom_fit.triggered.connect(self.fit_to_window)
         m_view.addAction(self.act_zoom_fit)
         m_view.addSeparator()
+        # 默认用紧凑选择器 + 全部截图导航；传统标签栏作为可选工作方式。
+        self.act_tab_bar = QAction(tr("显示标签栏"), self)
+        self.act_tab_bar.setCheckable(True)
+        self.act_tab_bar.setChecked(_tab_bar_visible_setting())
+        self.act_tab_bar.setToolTip(
+            tr("编辑时显示传统横向标签栏；关闭后可用状态栏选择器切换截图"))
+        self.act_tab_bar.toggled.connect(self.set_tab_bar_visible)
+        m_view.addAction(self.act_tab_bar)
         # 工具条可以整条收起（屏幕小/想要更宽的画布时；工具快捷键仍然可用）
         self.act_rail = QAction(tr("显示左侧工具条"), self)
         self.act_rail.setCheckable(True)
@@ -3200,7 +3311,7 @@ class EditorWindow(QMainWindow):
                 pass
         scroll = getattr(self, "tool_scroll", None)
         if scroll is not None:
-            scroll.setVisible(bool(on))
+            scroll.setVisible(bool(on) and not getattr(self, "_gallery_mode", False))
         act = getattr(self, "act_rail", None)
         if act is not None and act.isChecked() != bool(on):
             act.blockSignals(True)
@@ -3400,6 +3511,7 @@ class EditorWindow(QMainWindow):
 
         if switch_to:
             self._gallery_mode = False       # 新截图要显示画布，从预览页退出
+            self._return_to_gallery = False
             self.tabs.setCurrentIndex(idx)
             self._fit_canvas(canvas, scroll)
         if apply_defaults:
@@ -3420,6 +3532,14 @@ class EditorWindow(QMainWindow):
             self._update_empty_state()         # 有标签了：收起空状态、放开菜单
             self.session_dirty.emit()
         return canvas
+
+    def showEvent(self, e):
+        """首次打开多图编辑器先给照片墙；开始工作后的新增截图不打断编辑。"""
+        super().showEvent(e)
+        if not getattr(self, "_default_view_decided", False):
+            self._default_view_decided = True
+            if self.tabs.count() > 1:
+                QTimer.singleShot(0, self.preview_all)
 
     def closeEvent(self, e):
         """关窗口前把会话存一次。
@@ -3549,6 +3669,7 @@ class EditorWindow(QMainWindow):
             self, tr("重命名标签…").rstrip("…"), tr("输入新标签名称"), text=old_title)
         if ok and new_title.strip():
             self.tabs.setTabText(idx, new_title.strip())
+            self._update_current_tab_button()
             self.session_dirty.emit()
 
     def _ensure_tab_preview(self):
@@ -3579,6 +3700,7 @@ class EditorWindow(QMainWindow):
         """
         if (not self.isVisible() or not self.isActiveWindow()
                 or self.tabs.count() == 0
+                or not self.tabs.tabBar().isVisible()
                 or QApplication.activePopupWidget() is not None
                 or QApplication.mouseButtons() != Qt.NoButton):
             self._hover_tab_idx = -1
@@ -3658,7 +3780,7 @@ class EditorWindow(QMainWindow):
         if pv is not None:
             pv.hide()
 
-    def _show_tab_list_popup(self):
+    def _show_tab_list_popup(self, anchor=None):
         """右侧标签列表弹窗：鼠标移到任意条目上即快速显示缩略图预览。"""
         if self.tabs.count() == 0:
             return
@@ -3706,12 +3828,16 @@ class EditorWindow(QMainWindow):
         h = min(400, max(60, self.tabs.count() * row_h + 14))
         popup.resize(w, h)
 
-        btn_br = self._tab_list_btn.mapToGlobal(
-            QPoint(self._tab_list_btn.width(), self._tab_list_btn.height()))
+        anchor = anchor or self._tab_list_btn
+        btn_br = anchor.mapToGlobal(
+            QPoint(anchor.width(), anchor.height()))
         scr = QGuiApplication.screenAt(btn_br) or QGuiApplication.primaryScreen()
         sg = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
         px = min(max(sg.left() + 4, btn_br.x() - w), sg.right() - w - 4)
-        py = min(btn_br.y() + 2, sg.bottom() - h - 4)
+        py = btn_br.y() + 2
+        if py + h > sg.bottom() - 4:
+            py = anchor.mapToGlobal(QPoint(0, 0)).y() - h - 2
+        py = max(sg.top() + 4, py)
         popup.move(px, py)
 
         def _show_preview(item):
@@ -3770,6 +3896,7 @@ class EditorWindow(QMainWindow):
         # 刚切换完标签：先别弹悬停预览（用户可能还想连点下一个）
         self._tab_preview_suppress = time.perf_counter() + TAB_PREVIEW_SUPPRESS_SEC
         self._hide_tab_preview()
+        self._update_current_tab_button()
         canvas = self.canvas
         if canvas is None:
             return
@@ -3916,6 +4043,7 @@ class EditorWindow(QMainWindow):
         - 第二层（属性栏）：单排快速色板 + 按当前工具自动显隐的参数控件
         """
         bar = QWidget()
+        self._topbar = bar
         bar.setObjectName("topbar")
         bar.setAttribute(Qt.WA_StyledBackground, True)
         outer = QVBoxLayout(bar)
@@ -4191,9 +4319,19 @@ class EditorWindow(QMainWindow):
         return btn
 
     def _build_statusbar_zoom(self):
-        """状态栏：左侧当前工具，右侧缩放胶囊。"""
+        """状态栏：当前截图选择器 + 工具，右侧缩放胶囊。"""
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)      # 去掉右下角的多余手柄
+        self.current_tab_btn = QToolButton()
+        self.current_tab_btn.setObjectName("currentTabButton")
+        self.current_tab_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.current_tab_btn.setCursor(Qt.PointingHandCursor)
+        self.current_tab_btn.setMinimumWidth(150)
+        self.current_tab_btn.setMaximumWidth(280)
+        self.current_tab_btn.setFixedHeight(24)
+        self.current_tab_btn.clicked.connect(
+            lambda: self._show_tab_list_popup(self.current_tab_btn))
+        sb.addWidget(self.current_tab_btn)
         self.tool_name_label = QLabel()
         self.tool_name_label.setObjectName("toolname")
         self.tool_name_label.setText(tr("工具：选择"))
@@ -4779,6 +4917,10 @@ class EditorWindow(QMainWindow):
         c = self.canvas
         if c is not None and c.tool != "select":
             self.set_tool("select")
+            return
+        if getattr(self, "_return_to_gallery", False) and self.tabs.count() > 0:
+            self._return_to_gallery = False
+            self.preview_all(preserve=True)
             return
         self.close()
 

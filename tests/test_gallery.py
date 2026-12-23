@@ -28,14 +28,15 @@ import i18n
 i18n.SETTINGS_PATH = _tmp / "settings.json"
 i18n.reset_cache()
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QRectF, QPoint
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListWidget
 
 app = QApplication.instance() or QApplication([])
 
 from editor import EditorWindow
+from shapes import RectShape
 
 failures = []
 
@@ -64,9 +65,34 @@ for i in range(5):
 app.processEvents()
 check("六个标签页就绪", win.tabs.count() == 6, str(win.tabs.count()))
 
+# ---------- 0.1) 编辑默认无标签栏，紧凑选择器负责切换 ----------
+check("编辑默认隐藏传统标签栏", not win.tabs.tabBar().isVisible())
+check("紧凑截图选择器显示当前位置", win.current_tab_btn.isVisible()
+      and "6 / 6" in win.current_tab_btn.text(), win.current_tab_btn.text())
+win.current_tab_btn.click()
+app.processEvents()
+popup = getattr(win, "_tab_list_popup", None)
+lst = popup.findChild(QListWidget) if popup is not None else None
+check("紧凑选择器能弹出截图列表", popup is not None and lst is not None
+      and lst.count() == 6)
+if lst is not None:
+    lst.itemClicked.emit(lst.item(2))
+    app.processEvents()
+check("从紧凑选择器切换截图", win.tabs.currentIndex() == 2
+      and "3 / 6" in win.current_tab_btn.text(), win.current_tab_btn.text())
+win.set_tab_bar_visible(True, persist=False)
+app.processEvents()
+check("可选传统标签栏恢复后隐藏紧凑选择器",
+      win.tabs.tabBar().isVisible() and not win.current_tab_btn.isVisible())
+win.set_tab_bar_visible(False, persist=False)
+app.processEvents()
+
 win.preview_all()
 app.processEvents()
 check("预览页已显示", win.stack.currentWidget() is win.gallery)
+check("照片墙隐藏全部绘图工具与状态栏",
+      not win._topbar.isVisible() and not win.tool_scroll.isVisible()
+      and not win.statusBar().isVisible())
 check("全部截图是可勾选的视图模式", win.act_gallery.isCheckable()
       and win.act_gallery.isChecked())
 check("预览页记录 6 张", win.gallery.item_count() == 6,
@@ -129,7 +155,20 @@ check("Esc 先关闭大图并保留照片墙",
 QTest.keyClick(win.gallery, Qt.Key_Escape)
 app.processEvents()
 check("照片墙 Esc 返回画布", win.stack.currentWidget() is win.tabs)
+check("返回编辑后恢复绘图工具与状态栏",
+      win._topbar.isVisible() and win.statusBar().isVisible()
+      and win.tool_scroll.isVisible())
+check("返回编辑后画布直接持有键盘焦点", QApplication.focusWidget() is win.canvas)
 check("离开照片墙后视图菜单取消勾选", not win.act_gallery.isChecked())
+# 不点鼠标，直接继续 Esc：画布与照片墙应能往返。
+QTest.keyClick(win.canvas, Qt.Key_Escape)
+app.processEvents()
+check("无需点击即可用 Esc 回到照片墙", win.stack.currentWidget() is win.gallery)
+QTest.keyClick(win.gallery, Qt.Key_Escape)
+app.processEvents()
+check("再次 Esc 回到编辑且焦点仍在画布",
+      win.stack.currentWidget() is win.tabs
+      and QApplication.focusWidget() is win.canvas)
 
 # 同一个菜单项 / 快捷键动作负责双向切换，不再是单独的“预览功能”。
 win.act_gallery.trigger()
@@ -141,6 +180,32 @@ app.processEvents()
 check("取消勾选全部截图返回画布", win.stack.currentWidget() is win.tabs
       and not win.act_gallery.isChecked())
 
+# ---------- 4.1) 大图 Enter 进入编辑；空闲 Esc 返回照片墙 ----------
+win.preview_all()
+app.processEvents()
+win.gallery.activated.emit(3)
+app.processEvents()
+check("进入大图准备编辑", win.gallery.preview_visible())
+QTest.keyClick(win.gallery._preview, Qt.Key_Return)
+app.processEvents()
+check("Enter 直接进入被预览截图的编辑标签",
+      win.stack.currentWidget() is win.tabs and win.tabs.currentIndex() == 3
+      and not win.gallery.preview_visible(),
+      f"tab={win.tabs.currentIndex()}")
+check("从照片墙进入编辑后记录返回目标", win._return_to_gallery)
+# 非选择工具仍先退回选择工具，不抢占既有的分层取消逻辑。
+win.set_tool("rect")
+QTest.keyClick(win.canvas, Qt.Key_Escape)
+app.processEvents()
+check("编辑操作中的第一次 Esc 仍优先退回选择工具",
+      win.stack.currentWidget() is win.tabs and win.canvas.tool == "select")
+QTest.keyClick(win.canvas, Qt.Key_Escape)
+app.processEvents()
+check("空闲编辑状态按 Esc 返回全部截图",
+      win.stack.currentWidget() is win.gallery and win.act_gallery.isChecked())
+QTest.keyClick(win.gallery, Qt.Key_Escape)
+app.processEvents()
+
 # ---------- 5) 空编辑器不开预览 ----------
 empty = EditorWindow()
 empty.resize(800, 600)
@@ -148,6 +213,88 @@ empty.show()
 app.processEvents()
 empty.preview_all()
 check("没有标签时不进预览页", empty.stack.currentWidget() is empty.empty_page)
+
+# ---------- 4.9) 首次打开：多图默认照片墙，单图仍直接编辑 ----------
+startup = EditorWindow(solid(300, 200))
+startup.add_canvas(solid(320, 220), "启动前第二张")
+startup.resize(900, 650)
+startup.show()
+QTest.qWait(80)
+app.processEvents()
+check("首次打开多图默认进入照片墙",
+      startup.stack.currentWidget() is startup.gallery
+      and startup.act_gallery.isChecked())
+startup.close_gallery()
+startup.add_canvas(solid(340, 240), "编辑中新增")
+app.processEvents()
+check("首次视图确定后新增截图不打断编辑",
+      startup.stack.currentWidget() is startup.tabs)
+single = EditorWindow(solid(300, 200))
+single.show()
+QTest.qWait(50)
+app.processEvents()
+check("首次打开单图仍直接进入编辑", single.stack.currentWidget() is single.tabs)
+single.close()
+startup.close()
+
+# ---------- 4.95) 编辑后重进照片墙：缩略图和大图都包含最新标注 ----------
+edited = EditorWindow(solid(200, 100, "#ffffff"))
+edited.show()
+app.processEvents()
+edited.add_canvas(solid(220, 120, "#eeeeee"), "第二张")
+edited.preview_all()
+app.processEvents()
+card = next(c for c in edited.gallery.cards() if c.idx == 0)
+before = card.img.pixmap().toImage().pixelColor(
+    card.img.pixmap().width() // 2, card.img.pixmap().height() // 2).name()
+edited.close_gallery()
+edited.tabs.setCurrentIndex(0)
+edited.canvas.shapes.append(RectShape(
+    QColor("#ff0000"), 1, QRectF(0, 0, 200, 100), fill=True))
+edited.canvas.shapes_changed.emit()
+edited.preview_all()
+app.processEvents()
+card = next(c for c in edited.gallery.cards() if c.idx == 0)
+after_pix = card.img.pixmap()
+after = after_pix.toImage().pixelColor(
+    after_pix.width() // 2, after_pix.height() // 2).name()
+check("编辑标注后照片墙缩略图同步更新",
+      before == "#ffffff" and after != before
+      and QColor(after).red() > QColor(after).green(),
+      f"before={before} after={after}")
+edited.gallery.activated.emit(0)
+app.processEvents()
+full = edited.gallery._preview._pixmap
+full_color = full.toImage().pixelColor(full.width() // 2, full.height() // 2).name()
+check("编辑后浮动大图也显示最新标注",
+      full_color == after and QColor(full_color).red() > QColor(full_color).green(),
+      full_color)
+edited.close()
+
+# ---------- 5.0) 小窗口悬浮层：两个动作按钮必须完整可见 ----------
+from gallery import _GalleryPreview
+small_preview = _GalleryPreview()
+small_preview.resize(380, 300)
+small_preview.show()
+small_preview.set_content("一张标题特别长的截图", "4000 × 3000 · 第 1 / 20 张",
+                          solid(400, 300))
+app.processEvents()
+check("窄窗口使用紧凑按钮文案",
+      small_preview.edit.text() == "编辑"
+      and small_preview.back.text() == "全部截图")
+check("窄窗口编辑与返回按钮不被裁切",
+      all(b.width() >= b.sizeHint().width()
+          for b in (small_preview.edit, small_preview.back)),
+      f"edit={small_preview.edit.width()}/{small_preview.edit.sizeHint().width()} "
+      f"back={small_preview.back.width()}/{small_preview.back.sizeHint().width()}")
+check("极窄窗口隐藏标题为按钮让位", not small_preview.title.isVisible())
+small_preview.resize(1000, 700)
+app.processEvents()
+check("宽窗口恢复完整按钮与元信息",
+      small_preview.edit.text() == "编辑此截图 (Enter)"
+      and small_preview.back.text() == "返回全部截图 (Esc)"
+      and small_preview.meta.isVisible())
+small_preview.close()
 
 # ---------- 5.1) 上百张截图：分批渲染，不一次性冻住 ----------
 big = EditorWindow(solid(320, 200))
@@ -194,15 +341,49 @@ app.processEvents()
 check("关闭大图保留照片墙滚动位置", bar.value() == scroll_before,
       f"before={scroll_before} after={bar.value()}")
 
+# 从较后面的截图进入编辑，再返回时直接定位并高亮该卡片。
+big.gallery.activated.emit(35)
+app.processEvents()
+QTest.keyClick(big.gallery._preview, Qt.Key_Return)
+app.processEvents()
+bar.setValue(0)
+QTest.keyClick(big.canvas, Qt.Key_Escape)
+QTest.qWait(100)
+app.processEvents()
+current_card = next((c for c in big.gallery.cards() if c.idx == 35), None)
+check("返回照片墙定位到最后编辑的截图",
+      big.gallery._current_item_idx == 35 and current_card is not None
+      and current_card.property("current") is True and bar.value() > 0,
+      f"idx={big.gallery._current_item_idx} scroll={bar.value()}")
+if current_card is not None:
+    viewport = big.gallery.scroll.viewport()
+    center_y = (current_card.mapTo(viewport, QPoint(0, 0)).y()
+                + current_card.height() // 2)
+    check("目标卡片实际位于照片墙可视区内", 0 <= center_y < viewport.height(),
+          f"center={center_y} viewport_h={viewport.height()}")
+    # 强制重排一次，模拟恢复视图时顶栏/窗口尺寸变化；定位结果不能被覆盖。
+    big.gallery._last_geom = None
+    big.gallery._relayout()
+    QTest.qWait(100)
+    app.processEvents()
+    current_card = next(c for c in big.gallery.cards() if c.idx == 35)
+    center_y = (current_card.mapTo(viewport, QPoint(0, 0)).y()
+                + current_card.height() // 2)
+    check("瀑布流重排后目标卡片仍位于可视区", 0 <= center_y < viewport.height(),
+          f"center={center_y} viewport_h={viewport.height()}")
+
 # 切回画布应停止后台加载
 QTest.keyClick(big.gallery, Qt.Key_Escape)
 app.processEvents()
 check("退出预览后停止分批加载",
-      big.gallery._build_timer.isActive() is False)
+      big.gallery._build_timer.isActive() is False,
+      f"gallery={big._gallery_mode} build={big.gallery._build_timer.isActive()} "
+      f"resize={big.gallery._resize_timer.isActive()} focus={QApplication.focusWidget()}")
 
 # ---------- 5.2) 切标签后的悬停预览静默 ----------
 import time as _time
 
+win.set_tab_bar_visible(True, persist=False)
 win.tabs.setCurrentIndex(0)
 app.processEvents()
 check("切标签后有一小段静默期（防一切换就弹窗）",

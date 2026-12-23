@@ -17,7 +17,7 @@
 再点大图 / 空白处 / Esc → 回到照片墙，原滚动位置不变；
 照片墙的 Esc / 「返回编辑」按钮 → 发出 closed()。
 """
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout,
@@ -99,29 +99,41 @@ class _GalleryPreview(QFrame):
     """照片墙内部的轻量悬浮层：大图居中，四周压暗，不另开顶层窗口。"""
 
     closed = Signal()
+    edit_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("galleryPreview")
         self.setFocusPolicy(Qt.StrongFocus)
         self._pixmap = QPixmap()
+        self._title_text = ""
+        self._meta_text = ""
 
         root = QVBoxLayout(self)
+        self._root = root
         root.setContentsMargins(24, 18, 24, 24)
         root.setSpacing(12)
 
         head = QHBoxLayout()
+        self._head = head
         head.setSpacing(10)
         self.title = QLabel()
         self.title.setObjectName("galleryPreviewTitle")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setMinimumWidth(1)
         self.meta = QLabel()
         self.meta.setObjectName("galleryPreviewMeta")
+        self.edit = QPushButton(tr("编辑此截图 (Enter)"))
+        self.edit.setObjectName("galleryPreviewEdit")
+        self.edit.setCursor(Qt.PointingHandCursor)
+        self.edit.clicked.connect(self.edit_requested)
         self.back = QPushButton(tr("返回全部截图 (Esc)"))
         self.back.setObjectName("galleryPreviewBack")
         self.back.setCursor(Qt.PointingHandCursor)
         self.back.clicked.connect(self.closed)
         head.addWidget(self.title, 1)
         head.addWidget(self.meta)
+        head.addWidget(self.edit)
         head.addWidget(self.back)
         root.addLayout(head)
 
@@ -133,16 +145,17 @@ class _GalleryPreview(QFrame):
         self.image.clicked.connect(self.closed)
         root.addWidget(self.image, 1)
 
-        self.hint = QLabel(tr("点击图片或空白处返回全部截图"))
+        self.hint = QLabel(tr("单击返回全部截图 · Enter 编辑"))
         self.hint.setObjectName("galleryPreviewMeta")
         self.hint.setAlignment(Qt.AlignCenter)
         root.addWidget(self.hint)
 
     def set_content(self, title: str, meta: str, pixmap: QPixmap):
-        self.title.setText(title or tr("截图"))
-        self.title.setToolTip(title)
-        self.meta.setText(meta)
+        self._title_text = title or tr("截图")
+        self._meta_text = meta
+        self.title.setToolTip(self._title_text)
         self._pixmap = QPixmap(pixmap)
+        self._update_header()
         self._update_pixmap()
 
     def clear(self):
@@ -169,16 +182,44 @@ class _GalleryPreview(QFrame):
         shown.setDevicePixelRatio(dpr)
         self.image.setPixmap(shown)
 
+    def _update_header(self):
+        """窄窗口优先保住两个完整按钮，标题和元信息可以让位。"""
+        compact = self.width() < 720
+        tiny = self.width() < 460
+        pad = 12 if compact else 24
+        self._root.setContentsMargins(pad, 12 if compact else 18, pad,
+                                      12 if compact else 24)
+        self._head.setSpacing(6 if compact else 10)
+        self.edit.setText(tr("编辑") if compact else tr("编辑此截图 (Enter)"))
+        self.back.setText(tr("全部截图") if compact else tr("返回全部截图 (Esc)"))
+        self.edit.setToolTip(tr("编辑此截图 (Enter)"))
+        self.back.setToolTip(tr("返回全部截图 (Esc)"))
+        self.meta.setVisible(not compact and bool(self._meta_text))
+        self.meta.setText(self._meta_text)
+        self.title.setVisible(not tiny)
+        self.hint.setVisible(self.height() >= 320)
+        margins = self._root.contentsMargins()
+        reserved = (margins.left() + margins.right()
+                    + self.edit.sizeHint().width() + self.back.sizeHint().width()
+                    + self._head.spacing() * 4)
+        if self.meta.isVisible():
+            reserved += self.meta.sizeHint().width()
+        available = max(24, self.width() - reserved)
+        self.title.setText(self.title.fontMetrics().elidedText(
+            self._title_text, Qt.ElideRight, available))
+
     def retranslate(self):
-        self.back.setText(tr("返回全部截图 (Esc)"))
-        self.hint.setText(tr("点击图片或空白处返回全部截图"))
+        self.hint.setText(tr("单击返回全部截图 · Enter 编辑"))
+        self._update_header()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._update_header()
         self._update_pixmap()
 
     def showEvent(self, e):
         super().showEvent(e)
+        self._update_header()
         self._update_pixmap()
 
     def mouseReleaseEvent(self, e):
@@ -189,6 +230,10 @@ class _GalleryPreview(QFrame):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.edit_requested.emit()
+            e.accept()
+            return
         if e.key() == Qt.Key_Escape:
             self.closed.emit()
             e.accept()
@@ -200,12 +245,15 @@ class GalleryView(QWidget):
     """瀑布流照片墙：卡片 → activated，浮动大图 → 返回照片墙，Esc 分层退出。"""
 
     activated = Signal(int)
+    edit_requested = Signal(int)
     closed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("galleryView")
         self._items = []
+        self._current_item_idx = -1
+        self._pending_focus_idx = -1
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 8)
@@ -255,6 +303,7 @@ class GalleryView(QWidget):
         # 列布局、分批加载状态和滚动位置都原样保留。
         self._preview = _GalleryPreview(self)
         self._preview.closed.connect(self.close_preview)
+        self._preview.edit_requested.connect(self._request_preview_edit)
         self._preview.hide()
 
         # resize 去抖：拖窗口时不要每一帧都重建几十张卡片
@@ -293,6 +342,10 @@ class GalleryView(QWidget):
     def item_count(self) -> int:
         return len(self._items)
 
+    def _request_preview_edit(self):
+        if self.preview_index() >= 0:
+            self.edit_requested.emit(self.preview_index())
+
     def show_preview(self, idx: int, title: str, meta: str, pixmap: QPixmap):
         """在照片墙上显示一张完整截图；不切换标签，也不离开照片墙。"""
         self._preview_index = idx
@@ -309,13 +362,46 @@ class GalleryView(QWidget):
             self._preview.clear()
         self._preview_index = -1
         if hasattr(self, "scroll"):
-            self.scroll.setFocus(Qt.OtherFocusReason)
+            self.setFocus(Qt.OtherFocusReason)
 
     def preview_visible(self) -> bool:
         return bool(hasattr(self, "_preview") and self._preview.isVisible())
 
     def preview_index(self) -> int:
         return getattr(self, "_preview_index", -1)
+
+    def focus_item(self, idx: int):
+        """高亮并滚动到最后编辑的截图；尚未渲染的卡片等建到它再定位。"""
+        self._current_item_idx = idx
+        self._pending_focus_idx = idx
+        self._mark_current_card()
+        self.setFocus(Qt.OtherFocusReason)
+        QTimer.singleShot(0, self._scroll_to_pending)
+
+    def _mark_current_card(self):
+        for card in self.cards():
+            current = card.idx == self._current_item_idx
+            if card.property("current") != current:
+                card.setProperty("current", current)
+                card.style().unpolish(card)
+                card.style().polish(card)
+
+    def _scroll_to_pending(self):
+        idx = getattr(self, "_pending_focus_idx", -1)
+        if idx < 0:
+            return
+        card = next((c for c in self.cards() if c.idx == idx), None)
+        if card is None:
+            return
+        # ensureWidgetVisible 只做最小滚动，而且在分批布局尚未稳定时可能被
+        # 后续重排覆盖。按内容坐标把目标卡片居中，结果更明确、可验证。
+        self.cols_box.activate()
+        self.inner.adjustSize()
+        top = card.mapTo(self.inner, QPoint(0, 0)).y()
+        target = top - max(0, (self.scroll.viewport().height() - card.height()) // 2)
+        self.scroll.verticalScrollBar().setValue(target)
+        self._pending_focus_idx = -1
+        self.setFocus(Qt.OtherFocusReason)
 
     def retranslate(self):
         """切换语言后刷新本页文案（卡片内容由下次 set_items 重刷）。"""
@@ -405,6 +491,9 @@ class GalleryView(QWidget):
                        "index": 0, "cols": cols, "img_w": img_w}
         self._last_geom = geom
         self._last_count = len(self._items)
+        if self._current_item_idx >= 0:
+            # 重建列布局会替换所有卡片；新卡片生成后仍需重新定位。
+            self._pending_focus_idx = self._current_item_idx
         # 先立即建一批，用户马上能看到内容；剩下的分帧补
         self._build_batch(GALLERY_FIRST_BATCH)
 
@@ -448,21 +537,34 @@ class GalleryView(QWidget):
             col = min(range(cols), key=lambda i: heights[i])
             layouts[col].insertWidget(layouts[col].count() - 1, card)
             heights[col] += img_h + GALLERY_FOOTER_H + GALLERY_GAP
+        self._mark_current_card()
+        if self._pending_focus_idx >= 0:
+            QTimer.singleShot(0, self._scroll_to_pending)
         if st["index"] >= len(self._items):
             self._built_all = True
             self._build_timer.stop()
+            if self._current_item_idx >= 0:
+                # 最后一批会改变列高、内容高度和滚动条上限；此时再定位一次，
+                # 覆盖“找到目标时先滚了一点，但后续布局又把它挪走”的情况。
+                self._pending_focus_idx = self._current_item_idx
+                QTimer.singleShot(0, self._scroll_to_pending)
         elif not self._build_timer.isActive():
             self._build_timer.start(0)
 
     def stop_loading(self):
         """停止后台加载并关闭大图（切回画布时统一收尾）。"""
         self.close_preview()
+        self._resize_timer.stop()
         self._build_timer.stop()
         self._build = None
+        self._pending_focus_idx = -1
 
     # ---------- 键盘 ----------
     def focus_first(self):
         self.close_preview()
+        self._pending_focus_idx = -1
+        self._current_item_idx = -1
+        self._mark_current_card()
         self.setFocus(Qt.OtherFocusReason)
         self.scroll.verticalScrollBar().setValue(0)
 

@@ -510,6 +510,11 @@ QStatusBar {{
 }}
 QStatusBar::item {{ border: none; }}
 QLabel#toolname {{ color: {text_dim}; padding-left: 6px; font-weight: 500; }}
+QToolButton#currentTabButton {{
+    color: {text}; background: {surface_2};
+    border: 1px solid {border}; border-radius: 6px; padding: 2px 8px;
+}}
+QToolButton#currentTabButton:hover {{ border-color: {accent}; }}
 
 /* ---------- 状态栏右侧缩放胶囊 ---------- */
 QWidget#zoomgroup {{
@@ -623,6 +628,10 @@ QFrame#galleryCard:hover {{
     background: {surface_2};
     border: 1px solid {accent};
 }}
+QFrame#galleryCard[current="true"] {{
+    background: {accent_soft};
+    border: 1px solid {accent};
+}}
 QFrame#galleryCard QLabel#galleryImg {{ background: transparent; border: none; }}
 QFrame#galleryCard QLabel#galleryTitle {{
     color: {text}; font-size: 12px; font-weight: 600;
@@ -650,6 +659,12 @@ QLabel#galleryPreviewMeta {{
 QLabel#galleryPreviewImage {{
     background: transparent; border: none; padding: 4px;
 }}
+QPushButton#galleryPreviewEdit {{
+    color: #ffffff; background: {accent};
+    border: 1px solid {accent}; border-radius: 8px;
+    padding: 6px 12px;
+}}
+QPushButton#galleryPreviewEdit:hover {{ background: {accent_hover}; }}
 QPushButton#galleryPreviewBack {{
     color: #f5f7fa; background: rgba(255, 255, 255, 14);
     border: 1px solid rgba(255, 255, 255, 42); border-radius: 8px;
