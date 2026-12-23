@@ -229,11 +229,15 @@ EN = {
     "全部截图收敛为视图": "All Screenshots as a View",
     "双视图照片墙工作流": "Dual-view Gallery Workflow",
     "单实例与大图快捷导航": "Single Instance and Quick Large-image Navigation",
+    "照片墙最新优先与 PIN": "Latest-first Gallery and Pinning",
     "没装 git 也能更新":
         "Updates work without git",
     # ---- 全部截图瀑布流预览（gallery.py）----
     "全部截图": "All Screenshots",
     "预览全部截图": "Preview All Screenshots",
+    "照片墙置顶": "Pin to Gallery Top",
+    "取消照片墙置顶": "Unpin from Gallery Top",
+    "钉到桌面": "Pin to Desktop",
     "在画布和全部截图视图之间切换；点击截图可临时放大":
         "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily",
     "单击放大 · Esc 返回编辑": "Click to enlarge · Esc to return to the editor",

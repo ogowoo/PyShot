@@ -71,6 +71,7 @@ canvas.shapes.append(PenShape(QColor("#fb8c00"), 3,
 canvas.shapes.append(StepShape(QColor("#fdd835"), 3, QPointF(200, 200), 3, 0, 40))
 canvas.shapes.append(TextShape(QColor("#ffffff"), 2, QPointF(50, 200), "步骤一", 22))
 canvas.shapes.append(MosaicShape(QColor("#000000"), 4, QRectF(200, 100, 60, 40)))
+canvas._pinned = True
 
 tabs = win.session_tabs()
 check("导出标签内容", len(tabs) == 1 and len(tabs[0]["shapes"]) == 8,
@@ -84,6 +85,7 @@ check("has_session() 正确", session.has_session() is True)
 
 loaded = session.load_session()
 check("读回一个标签", len(loaded) == 1, str(len(loaded)))
+check("照片墙置顶状态已保存并读回", loaded[0]["pinned"] is True)
 check("底图尺寸保住", loaded[0]["pixmap"].width() == 400
       and loaded[0]["pixmap"].height() == 300)
 check("标注数量保住", len(loaded[0]["shapes"]) == 8,
@@ -113,6 +115,7 @@ win2 = EditorWindow()
 win2.restore_session(loaded)
 check("恢复后有一个标签", win2.tabs.count() == 1, str(win2.tabs.count()))
 check("恢复后有画布", win2.canvas is not None)
+check("恢复后照片墙置顶状态保留", win2.canvas._pinned is True)
 check("恢复的标注数量对", len(win2.canvas.shapes) == 8,
       str(len(win2.canvas.shapes)))
 check("恢复后不再显示空状态", win2.stack.currentWidget() is win2.tabs)

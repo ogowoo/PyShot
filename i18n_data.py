@@ -650,6 +650,9 @@ TABLE = {
     "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
     "全部截图": ("全部截圖", "All Screenshots"),
     "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
+    "照片墙置顶": ("照片牆置頂", "Pin to Gallery Top"),
+    "取消照片墙置顶": ("取消照片牆置頂", "Unpin from Gallery Top"),
+    "钉到桌面": ("釘到桌面", "Pin to Desktop"),
     "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
@@ -700,4 +703,5 @@ TABLE = {
     "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
     "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
+    "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
 }

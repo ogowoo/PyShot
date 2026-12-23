@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""PyShot 2.32 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
+"""PyShot 2.33 单文件版 —— 仿 FSCapture 的截图 + 标注编辑工具（自动安装依赖）
 
-本版主题：单实例与大图快捷导航
+本版主题：照片墙最新优先与 PIN
 作者：Walt Liang <Wat.L@outlook.com>
 
 这是一个自动生成的单文件版本：把多文件源码合并在一起，并在启动时自动安装
@@ -674,6 +674,9 @@ TABLE = {
     "全部截图瀑布流预览": ("全部截圖瀑布流預覽", "Waterfall Preview of All Screenshots"),
     "全部截图": ("全部截圖", "All Screenshots"),
     "预览全部截图": ("預覽全部截圖", "Preview All Screenshots"),
+    "照片墙置顶": ("照片牆置頂", "Pin to Gallery Top"),
+    "取消照片墙置顶": ("取消照片牆置頂", "Unpin from Gallery Top"),
+    "钉到桌面": ("釘到桌面", "Pin to Desktop"),
     "在画布和全部截图视图之间切换；点击截图可临时放大": ("在畫布和全部截圖檢視之間切換；點擊截圖可臨時放大", "Switch between canvas and All Screenshots; click a screenshot to enlarge it temporarily"),
     "单击放大 · Esc 返回编辑": ("單擊放大 · Esc 返回編輯", "Click to enlarge · Esc to return to the editor"),
     "返回全部截图 (Esc)": ("返回全部截圖 (Esc)", "Back to All Screenshots (Esc)"),
@@ -724,6 +727,7 @@ TABLE = {
     "全部截图收敛为视图": ("全部截圖收斂為檢視", "All Screenshots as a View"),
     "双视图照片墙工作流": ("雙檢視照片牆工作流程", "Dual-view Gallery Workflow"),
     "单实例与大图快捷导航": ("單實例與大圖快捷導覽", "Single Instance and Quick Large-image Navigation"),
+    "照片墙最新优先与 PIN": ("照片牆最新優先與 PIN", "Latest-first Gallery and Pinning"),
 }
 
 
@@ -1267,10 +1271,10 @@ if not ensure_deps():
 命名：`MAJOR.MINOR[.PATCH]`，git 标签为 `v<版本>-qt`（`-qt` 表示根目录这套
 PySide6 实现，`tk_version/` 是独立的 Tkinter 版）。
 """
-APP_VERSION = "2.32"
+APP_VERSION = "2.33"
 
 # 这版的一句话主题（写进单文件头与「关于」对话框，便于用户确认自己拿的是哪版）
-VERSION_TITLE = "单实例与大图快捷导航"
+VERSION_TITLE = "照片墙最新优先与 PIN"
 
 # 版本日期（本地日期，供日志/文档使用）
 VERSION_DATE = "2026-12-22"
@@ -1627,6 +1631,7 @@ def save_session_with_paths(tabs: list) -> tuple[bool, dict]:
                     "file": name,
                     "shapes": shapes,
                     "created_at": str(tab.get("created_at") or ""),
+                    "pinned": bool(tab.get("pinned", False)),
                 }
                 if uid:
                     entry["uid"] = uid
@@ -1701,6 +1706,7 @@ def load_session(lazy: bool = False) -> list:
                     "rev": int(item.get("rev", 0)),
                     "created_at": str(item.get("created_at") or "") or _sess_time.strftime(
                         "%Y-%m-%d %H:%M:%S", _sess_time.localtime(path.stat().st_mtime)),
+                    "pinned": bool(item.get("pinned", False)),
                     "shapes": shapes,
                 })
             return out
@@ -1732,6 +1738,7 @@ def load_session(lazy: bool = False) -> list:
                 "zoom": float(item.get("zoom", 1.0)),
                 "pixmap": pix,
                 "created_at": str(item.get("created_at") or ""),
+                "pinned": bool(item.get("pinned", False)),
                 "shapes": shapes,
             })
         return out
@@ -5050,6 +5057,13 @@ QFrame#galleryCard QLabel#galleryTitle {{
     color: {text}; font-size: 12px; font-weight: 600;
 }}
 QFrame#galleryCard QLabel#galleryMeta {{ color: {text_dim}; font-size: 11px; }}
+QToolButton#galleryPin, QToolButton#galleryDesktopPin {{
+    background: transparent; border: none; border-radius: 4px;
+}}
+QToolButton#galleryPin:hover, QToolButton#galleryDesktopPin:hover {{
+    background: {accent_soft};
+}}
+QToolButton#galleryPin:checked {{ background: {accent_soft}; }}
 QPushButton#galleryBack {{
     color: {text}; background: {surface_2};
     border: 1px solid {border}; border-radius: 8px;
@@ -5868,7 +5882,8 @@ from PySide6.QtCore import Qt, QTimer, Signal, QPoint
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+                               QWidget, QToolButton)
+
 
 
 
@@ -5886,9 +5901,12 @@ class _GalleryCard(QFrame):
     """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击弹出浮动大图。"""
 
     activated = Signal(int)
+    pin_toggled = Signal(int)
+    desktop_pin_requested = Signal(int)
 
     def __init__(self, idx: int, title: str, thumb: QPixmap,
-                 size_text: str, created: str, elide_w: int, parent=None):
+                 size_text: str, created: str, elide_w: int, parent=None,
+                 pinned: bool = False):
         super().__init__(parent)
         self.idx = idx
         self.setObjectName("galleryCard")
@@ -5912,6 +5930,32 @@ class _GalleryCard(QFrame):
             name, Qt.ElideRight, max(40, elide_w)))
         self.title.setToolTip(name)
 
+        self.pin_btn = QToolButton()
+        self.pin_btn.setObjectName("galleryPin")
+        self.pin_btn.setIcon(make_icon("pin"))
+        self.pin_btn.setFixedSize(22, 22)
+        self.pin_btn.setCheckable(True)
+        self.pin_btn.setChecked(bool(pinned))
+        self.pin_btn.setCursor(Qt.PointingHandCursor)
+        self.pin_btn.setToolTip(tr("取消照片墙置顶") if pinned else tr("照片墙置顶"))
+        self.pin_btn.clicked.connect(lambda: self.pin_toggled.emit(self.idx))
+
+        self.desktop_btn = QToolButton()
+        self.desktop_btn.setObjectName("galleryDesktopPin")
+        self.desktop_btn.setIcon(make_icon("window"))
+        self.desktop_btn.setFixedSize(22, 22)
+        self.desktop_btn.setCursor(Qt.PointingHandCursor)
+        self.desktop_btn.setToolTip(tr("钉到桌面"))
+        self.desktop_btn.clicked.connect(
+            lambda: self.desktop_pin_requested.emit(self.idx))
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(3)
+        title_row.addWidget(self.title, 1)
+        title_row.addWidget(self.pin_btn)
+        title_row.addWidget(self.desktop_btn)
+
         meta = size_text + (f" · {created}" if created else "")
         self.meta = QLabel()
         self.meta.setObjectName("galleryMeta")
@@ -5919,7 +5963,7 @@ class _GalleryCard(QFrame):
             meta, Qt.ElideRight, max(40, elide_w)))
 
         lay.addWidget(self.img)
-        lay.addWidget(self.title)
+        lay.addLayout(title_row)
         lay.addWidget(self.meta)
         self.setToolTip(name)
 
@@ -6102,6 +6146,8 @@ class GalleryView(QWidget):
 
     activated = Signal(int)
     edit_requested = Signal(int)
+    pin_toggled = Signal(int)
+    desktop_pin_requested = Signal(int)
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -6426,10 +6472,13 @@ class GalleryView(QWidget):
                 shown = QPixmap()
             card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
                                 shown, item.get("size", ""),
-                                item.get("created", ""), img_w)
+                                item.get("created", ""), img_w,
+                                pinned=bool(item.get("pinned", False)))
             card.img.setFixedSize(img_w, img_h)
             card.setFixedHeight(img_h + GALLERY_FOOTER_H)
             card.activated.connect(self.activated)
+            card.pin_toggled.connect(self.pin_toggled)
+            card.desktop_pin_requested.connect(self.desktop_pin_requested)
             # 瀑布流：放进当前最矮的一列
             col = min(range(cols), key=lambda i: heights[i])
             layouts[col].insertWidget(layouts[col].count() - 1, card)
@@ -9273,6 +9322,7 @@ class Canvas(QWidget):
         self._pixmap_rev = int(session_rev or 0)
         import time as _time
         self._created_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+        self._pinned = False             # 照片墙置顶（随会话缓存保存）
         self._thumb_cache = None
         self._thumb_rev = -1
         self._lazy_path = Path(lazy_path) if lazy_path else None
@@ -11136,6 +11186,8 @@ class EditorWindow(QMainWindow):
         self.gallery = GalleryView()
         self.gallery.activated.connect(self._open_gallery_item)
         self.gallery.edit_requested.connect(self._edit_gallery_item)
+        self.gallery.pin_toggled.connect(self._toggle_gallery_pin)
+        self.gallery.desktop_pin_requested.connect(self._pin_gallery_item_to_desktop)
         self.gallery.closed.connect(self.close_gallery)
         self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
@@ -11330,8 +11382,15 @@ class EditorWindow(QMainWindow):
                 "title": self.tabs.tabText(i),
                 "size": f"{size.width()} × {size.height()}",
                 "created": getattr(canvas, "_created_at", ""),
+                "pinned": bool(getattr(canvas, "_pinned", False)),
+                "seq": i,
                 "thumb_fn": (lambda c=canvas: c.thumbnail_pixmap(300, 220)),
             })
+        # 置顶截图在前；两组内部都按创建时间最新优先。同一秒新增的截图用
+        # 原始序号决胜。idx 仍是真实标签下标，排序不会改变编辑器数据。
+        items.sort(key=lambda item: (bool(item.get("pinned")),
+                                     str(item.get("created", "")),
+                                     int(item.get("seq", 0))), reverse=True)
         self.gallery.set_items(items)
 
     def preview_all(self, checked=False, preserve: bool = False):
@@ -11402,6 +11461,23 @@ class EditorWindow(QMainWindow):
         if self.canvas is not None:
             self.canvas.setFocus(Qt.OtherFocusReason)
         self.statusBar().showMessage(tr("按 Esc 返回全部截图"), 4000)
+
+    def _toggle_gallery_pin(self, idx: int):
+        """切换照片墙置顶并立即重排；状态随会话保存。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        canvas = self.tabs.widget(idx).widget()
+        canvas._pinned = not bool(getattr(canvas, "_pinned", False))
+        self.session_dirty.emit()
+        self._refresh_gallery()
+
+    def _pin_gallery_item_to_desktop(self, idx: int):
+        """不切换编辑标签，直接把照片墙里的结果钉到桌面。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        canvas = self.tabs.widget(idx).widget()
+        canvas._commit_text()
+        self.pin_requested.emit(canvas.render_result())
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -12208,6 +12284,7 @@ class EditorWindow(QMainWindow):
                 "dpr": float(canvas.dpr),
                 "size": [sz.width(), sz.height()],
                 "created_at": getattr(canvas, "_created_at", ""),
+                "pinned": bool(getattr(canvas, "_pinned", False)),
                 "serialized_shapes": serialized,
             }
             if (canvas._session_file is not None
@@ -12248,6 +12325,7 @@ class EditorWindow(QMainWindow):
                         })
                 if tab.get("created_at"):
                     canvas._created_at = str(tab["created_at"])
+                canvas._pinned = bool(tab.get("pinned", False))
                 for sh in tab.get("shapes", []):
                     canvas.shapes.append(sh)
                 try:

@@ -21,9 +21,10 @@ from PySide6.QtCore import Qt, QTimer, Signal, QPoint
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+                               QWidget, QToolButton)
 
 from i18n import tr
+from style import make_icon
 
 GALLERY_MIN_W = 240          # 卡片最小宽度（决定一行能放几列）
 GALLERY_GAP = 14                  # 卡片间距
@@ -39,9 +40,12 @@ class _GalleryCard(QFrame):
     """一张缩略图卡片：图 + 标题 + 尺寸/时间。单击弹出浮动大图。"""
 
     activated = Signal(int)
+    pin_toggled = Signal(int)
+    desktop_pin_requested = Signal(int)
 
     def __init__(self, idx: int, title: str, thumb: QPixmap,
-                 size_text: str, created: str, elide_w: int, parent=None):
+                 size_text: str, created: str, elide_w: int, parent=None,
+                 pinned: bool = False):
         super().__init__(parent)
         self.idx = idx
         self.setObjectName("galleryCard")
@@ -65,6 +69,32 @@ class _GalleryCard(QFrame):
             name, Qt.ElideRight, max(40, elide_w)))
         self.title.setToolTip(name)
 
+        self.pin_btn = QToolButton()
+        self.pin_btn.setObjectName("galleryPin")
+        self.pin_btn.setIcon(make_icon("pin"))
+        self.pin_btn.setFixedSize(22, 22)
+        self.pin_btn.setCheckable(True)
+        self.pin_btn.setChecked(bool(pinned))
+        self.pin_btn.setCursor(Qt.PointingHandCursor)
+        self.pin_btn.setToolTip(tr("取消照片墙置顶") if pinned else tr("照片墙置顶"))
+        self.pin_btn.clicked.connect(lambda: self.pin_toggled.emit(self.idx))
+
+        self.desktop_btn = QToolButton()
+        self.desktop_btn.setObjectName("galleryDesktopPin")
+        self.desktop_btn.setIcon(make_icon("window"))
+        self.desktop_btn.setFixedSize(22, 22)
+        self.desktop_btn.setCursor(Qt.PointingHandCursor)
+        self.desktop_btn.setToolTip(tr("钉到桌面"))
+        self.desktop_btn.clicked.connect(
+            lambda: self.desktop_pin_requested.emit(self.idx))
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(3)
+        title_row.addWidget(self.title, 1)
+        title_row.addWidget(self.pin_btn)
+        title_row.addWidget(self.desktop_btn)
+
         meta = size_text + (f" · {created}" if created else "")
         self.meta = QLabel()
         self.meta.setObjectName("galleryMeta")
@@ -72,7 +102,7 @@ class _GalleryCard(QFrame):
             meta, Qt.ElideRight, max(40, elide_w)))
 
         lay.addWidget(self.img)
-        lay.addWidget(self.title)
+        lay.addLayout(title_row)
         lay.addWidget(self.meta)
         self.setToolTip(name)
 
@@ -255,6 +285,8 @@ class GalleryView(QWidget):
 
     activated = Signal(int)
     edit_requested = Signal(int)
+    pin_toggled = Signal(int)
+    desktop_pin_requested = Signal(int)
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -579,10 +611,13 @@ class GalleryView(QWidget):
                 shown = QPixmap()
             card = _GalleryCard(item.get("idx", 0), item.get("title", ""),
                                 shown, item.get("size", ""),
-                                item.get("created", ""), img_w)
+                                item.get("created", ""), img_w,
+                                pinned=bool(item.get("pinned", False)))
             card.img.setFixedSize(img_w, img_h)
             card.setFixedHeight(img_h + GALLERY_FOOTER_H)
             card.activated.connect(self.activated)
+            card.pin_toggled.connect(self.pin_toggled)
+            card.desktop_pin_requested.connect(self.desktop_pin_requested)
             # 瀑布流：放进当前最矮的一列
             col = min(range(cols), key=lambda i: heights[i])
             layouts[col].insertWidget(layouts[col].count() - 1, card)

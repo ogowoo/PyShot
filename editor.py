@@ -465,6 +465,7 @@ class Canvas(QWidget):
         self._pixmap_rev = int(session_rev or 0)
         import time as _time
         self._created_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+        self._pinned = False             # 照片墙置顶（随会话缓存保存）
         self._thumb_cache = None
         self._thumb_rev = -1
         self._lazy_path = Path(lazy_path) if lazy_path else None
@@ -2328,6 +2329,8 @@ class EditorWindow(QMainWindow):
         self.gallery = GalleryView()
         self.gallery.activated.connect(self._open_gallery_item)
         self.gallery.edit_requested.connect(self._edit_gallery_item)
+        self.gallery.pin_toggled.connect(self._toggle_gallery_pin)
+        self.gallery.desktop_pin_requested.connect(self._pin_gallery_item_to_desktop)
         self.gallery.closed.connect(self.close_gallery)
         self.stack.addWidget(self.gallery)
         row.addWidget(self.stack, 1)
@@ -2522,8 +2525,15 @@ class EditorWindow(QMainWindow):
                 "title": self.tabs.tabText(i),
                 "size": f"{size.width()} × {size.height()}",
                 "created": getattr(canvas, "_created_at", ""),
+                "pinned": bool(getattr(canvas, "_pinned", False)),
+                "seq": i,
                 "thumb_fn": (lambda c=canvas: c.thumbnail_pixmap(300, 220)),
             })
+        # 置顶截图在前；两组内部都按创建时间最新优先。同一秒新增的截图用
+        # 原始序号决胜。idx 仍是真实标签下标，排序不会改变编辑器数据。
+        items.sort(key=lambda item: (bool(item.get("pinned")),
+                                     str(item.get("created", "")),
+                                     int(item.get("seq", 0))), reverse=True)
         self.gallery.set_items(items)
 
     def preview_all(self, checked=False, preserve: bool = False):
@@ -2594,6 +2604,23 @@ class EditorWindow(QMainWindow):
         if self.canvas is not None:
             self.canvas.setFocus(Qt.OtherFocusReason)
         self.statusBar().showMessage(tr("按 Esc 返回全部截图"), 4000)
+
+    def _toggle_gallery_pin(self, idx: int):
+        """切换照片墙置顶并立即重排；状态随会话保存。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        canvas = self.tabs.widget(idx).widget()
+        canvas._pinned = not bool(getattr(canvas, "_pinned", False))
+        self.session_dirty.emit()
+        self._refresh_gallery()
+
+    def _pin_gallery_item_to_desktop(self, idx: int):
+        """不切换编辑标签，直接把照片墙里的结果钉到桌面。"""
+        if not (0 <= idx < self.tabs.count()):
+            return
+        canvas = self.tabs.widget(idx).widget()
+        canvas._commit_text()
+        self.pin_requested.emit(canvas.render_result())
 
     def _build_menubar(self):
         """菜单栏：文件 / 编辑 / 视图 / 特效 / 选项 / 帮助。"""
@@ -3401,6 +3428,7 @@ class EditorWindow(QMainWindow):
                 "dpr": float(canvas.dpr),
                 "size": [sz.width(), sz.height()],
                 "created_at": getattr(canvas, "_created_at", ""),
+                "pinned": bool(getattr(canvas, "_pinned", False)),
                 "serialized_shapes": serialized,
             }
             if (canvas._session_file is not None
@@ -3441,6 +3469,7 @@ class EditorWindow(QMainWindow):
                         })
                 if tab.get("created_at"):
                     canvas._created_at = str(tab["created_at"])
+                canvas._pinned = bool(tab.get("pinned", False))
                 for sh in tab.get("shapes", []):
                     canvas.shapes.append(sh)
                 try:

@@ -54,7 +54,7 @@ def solid(w, h, color="#ddeeff") -> QPixmap:
 
 
 # ---------- 1) 打开预览：栈切页 + 卡片数量 ----------
-win = EditorWindow(solid(400, 300, "#ffdddd"))
+win = EditorWindow(solid(500, 320, "#ffdddd"))
 win.resize(1400, 900)
 win.show()
 app.processEvents()
@@ -97,6 +97,8 @@ check("全部截图是可勾选的视图模式", win.act_gallery.isCheckable()
       and win.act_gallery.isChecked())
 check("预览页记录 6 张", win.gallery.item_count() == 6,
       str(win.gallery.item_count()))
+check("最新截图排在照片墙最前面", win.gallery._items[0]["idx"] == 5,
+      str([item["idx"] for item in win.gallery._items]))
 cards = win.gallery.cards()
 check("瀑布流里渲染出 6 张卡片", len(cards) == 6, str(len(cards)))
 check("卡片带缩略图（不是空 pixmap）",
@@ -104,6 +106,36 @@ check("卡片带缩略图（不是空 pixmap）",
 titles = sorted(c.title.toolTip() for c in cards)
 tab_titles = sorted(win.tabs.tabText(i) for i in range(win.tabs.count()))
 check("卡片标题与标签页一致", titles == tab_titles, str(titles))
+
+# ---------- 1.1) 两种 PIN：照片墙置顶 + 钉到桌面 ----------
+card = next(c for c in cards if c.idx == 2)
+card.pin_btn.click()
+app.processEvents()
+check("照片墙置顶后该卡片排到最前",
+      win.tabs.widget(2).widget()._pinned
+      and win.gallery._items[0]["idx"] == 2)
+check("照片墙置顶状态进入会话导出",
+      win.session_tabs()[2]["pinned"] is True)
+restored_pin = EditorWindow()
+restored_pin.restore_session(win.session_tabs())
+check("照片墙置顶状态可恢复",
+      restored_pin.tabs.widget(2).widget()._pinned is True)
+restored_pin.close()
+desktop_pins = []
+win.pin_requested.connect(desktop_pins.append)
+card = next(c for c in win.gallery.cards() if c.idx == 3)
+previous_tab = win.tabs.currentIndex()
+card.desktop_btn.click()
+app.processEvents()
+check("照片墙可直接钉到桌面且不切换标签",
+      len(desktop_pins) == 1 and not desktop_pins[0].isNull()
+      and win.tabs.currentIndex() == previous_tab
+      and win.stack.currentWidget() is win.gallery)
+card = next(c for c in win.gallery.cards() if c.idx == 2)
+card.pin_btn.click()
+app.processEvents()
+check("取消置顶后恢复最新截图在最前", win.gallery._items[0]["idx"] == 5)
+cards = win.gallery.cards()
 
 # ---------- 2) 瀑布流：多列 + 按最矮列分配 ----------
 cols_box = win.gallery.cols_box
@@ -122,8 +154,8 @@ for w in col_widgets:
     heights.append(total)
 card_h = max(c.height() for c in cards)
 spread = (max(heights) - min(heights)) if heights else 0
-check("瀑布流按最矮列分配（同尺寸卡片列高差 < 一张卡片）",
-      spread < card_h, f"列高={heights} 差={spread} 卡片高={card_h}")
+check("瀑布流按最矮列分配（同尺寸列高差不超过一张卡+间距）",
+      spread <= card_h + 14, f"列高={heights} 差={spread} 卡片高={card_h}")
 
 # ---------- 3) 点卡片 → 浮动大图；再点大图 → 返回照片墙 ----------
 target = next(c for c in cards if c.idx == 3)
@@ -139,28 +171,23 @@ check("浮动预览不改变当前编辑标签", win.tabs.currentIndex() == prev
 # 方向键在大图内直接切换，首尾不循环。
 QTest.keyClick(win.gallery._preview, Qt.Key_Left)
 app.processEvents()
-check("大图左方向键切到上一张",
-      win.gallery.preview_visible() and win.gallery.preview_index() == 2
-      and win.gallery._preview._title_text == win.tabs.tabText(2),
+check("大图左方向键按新顺序切到上一张",
+      win.gallery.preview_visible() and win.gallery.preview_index() == 4
+      and win.gallery._preview._title_text == win.tabs.tabText(4),
       f"idx={win.gallery.preview_index()}")
 QTest.keyClick(win.gallery._preview, Qt.Key_Right)
 app.processEvents()
 check("大图右方向键切到下一张", win.gallery.preview_index() == 3,
       str(win.gallery.preview_index()))
-QTest.keyClick(win.gallery._preview, Qt.Key_Up)
-app.processEvents()
-check("上方向键按位置导航，没有上方卡片时停住", win.gallery.preview_index() == 3)
-QTest.keyClick(win.gallery._preview, Qt.Key_Down)
-app.processEvents()
-check("下方向键寻找最近的下方卡片", win.gallery.preview_index() == 5)
-win.gallery.activated.emit(0)
+# 上下空间导航由后面的固定坐标布局单独覆盖，避免受真实创建时间影响。
+win.gallery.activated.emit(5)
 QTest.keyClick(win.gallery._preview, Qt.Key_Left)
 app.processEvents()
-check("第一张继续按左不会循环到末尾", win.gallery.preview_index() == 0)
-win.gallery.activated.emit(5)
+check("最新第一张继续按左不会循环到末尾", win.gallery.preview_index() == 5)
+win.gallery.activated.emit(0)
 QTest.keyClick(win.gallery._preview, Qt.Key_Right)
 app.processEvents()
-check("顺序导航到最后一张后继续按右会停住", win.gallery.preview_index() == 5)
+check("最旧最后一张继续按右会停住", win.gallery.preview_index() == 0)
 win.gallery.activated.emit(3)
 app.processEvents()
 QTest.mouseClick(win.gallery._preview.image, Qt.LeftButton)
@@ -396,8 +423,8 @@ app.processEvents()
 check("关闭大图保留照片墙滚动位置", bar.value() == scroll_before,
       f"before={scroll_before} after={bar.value()}")
 
-# 从较后面的截图进入编辑，再返回时直接定位并高亮该卡片。
-big.gallery.activated.emit(35)
+# 从最旧、排在末部的截图进入编辑，再返回时直接定位并高亮该卡片。
+big.gallery.activated.emit(0)
 app.processEvents()
 QTest.keyClick(big.gallery._preview, Qt.Key_Return)
 app.processEvents()
@@ -405,9 +432,9 @@ bar.setValue(0)
 QTest.keyClick(big.canvas, Qt.Key_Escape)
 QTest.qWait(100)
 app.processEvents()
-current_card = next((c for c in big.gallery.cards() if c.idx == 35), None)
+current_card = next((c for c in big.gallery.cards() if c.idx == 0), None)
 check("返回照片墙定位到最后编辑的截图",
-      big.gallery._current_item_idx == 35 and current_card is not None
+      big.gallery._current_item_idx == 0 and current_card is not None
       and current_card.property("current") is True and bar.value() > 0,
       f"idx={big.gallery._current_item_idx} scroll={bar.value()}")
 if current_card is not None:
@@ -421,7 +448,7 @@ if current_card is not None:
     big.gallery._relayout()
     QTest.qWait(100)
     app.processEvents()
-    current_card = next(c for c in big.gallery.cards() if c.idx == 35)
+    current_card = next(c for c in big.gallery.cards() if c.idx == 0)
     center_y = (current_card.mapTo(viewport, QPoint(0, 0)).y()
                 + current_card.height() // 2)
     check("瀑布流重排后目标卡片仍位于可视区", 0 <= center_y < viewport.height(),

@@ -343,6 +343,7 @@ def save_session_with_paths(tabs: list) -> tuple[bool, dict]:
                     "file": name,
                     "shapes": shapes,
                     "created_at": str(tab.get("created_at") or ""),
+                    "pinned": bool(tab.get("pinned", False)),
                 }
                 if uid:
                     entry["uid"] = uid
@@ -417,6 +418,7 @@ def load_session(lazy: bool = False) -> list:
                     "rev": int(item.get("rev", 0)),
                     "created_at": str(item.get("created_at") or "") or _sess_time.strftime(
                         "%Y-%m-%d %H:%M:%S", _sess_time.localtime(path.stat().st_mtime)),
+                    "pinned": bool(item.get("pinned", False)),
                     "shapes": shapes,
                 })
             return out
@@ -448,6 +450,7 @@ def load_session(lazy: bool = False) -> list:
                 "zoom": float(item.get("zoom", 1.0)),
                 "pixmap": pix,
                 "created_at": str(item.get("created_at") or ""),
+                "pinned": bool(item.get("pinned", False)),
                 "shapes": shapes,
             })
         return out

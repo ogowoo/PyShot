@@ -637,6 +637,13 @@ QFrame#galleryCard QLabel#galleryTitle {{
     color: {text}; font-size: 12px; font-weight: 600;
 }}
 QFrame#galleryCard QLabel#galleryMeta {{ color: {text_dim}; font-size: 11px; }}
+QToolButton#galleryPin, QToolButton#galleryDesktopPin {{
+    background: transparent; border: none; border-radius: 4px;
+}}
+QToolButton#galleryPin:hover, QToolButton#galleryDesktopPin:hover {{
+    background: {accent_soft};
+}}
+QToolButton#galleryPin:checked {{ background: {accent_soft}; }}
 QPushButton#galleryBack {{
     color: {text}; background: {surface_2};
     border: 1px solid {border}; border-radius: 8px;
